@@ -12,6 +12,11 @@ from loguru import logger
 
 from src.lazybull.v2.common.date_utils import to_trade_date_str
 from src.lazybull.v2.common.trade_status import is_tradeable
+from src.lazybull.v2.core.execution.slot_binding import (
+    RESERVATION,
+    expire_delayed_reservations,
+    reservation_scope,
+)
 
 
 class BacktestPendingExecutionMixin:
@@ -65,6 +70,7 @@ class BacktestPendingExecutionMixin:
 
         # 获取应重试的订单列表及已放弃的订单（仅 buy 订单会过期，sell 订单持续重试直至复牌）
         orders_to_retry, expired_orders = self.pending_order_manager.get_orders_to_retry(date)
+        expire_delayed_reservations(self, expired_orders)
 
         if not orders_to_retry:
             return
@@ -87,9 +93,10 @@ class BacktestPendingExecutionMixin:
                 # 可交易不等于成交：只有真实成交才清理义务。
                 trades_before = len(self.trades)
                 if order.action == "buy":
-                    self._buy_stock_direct(
-                        date, order.stock, order.target_value, signal_date=order.signal_date
-                    )
+                    with reservation_scope(self, getattr(order, RESERVATION, None)):
+                        self._buy_stock_direct(
+                            date, order.stock, order.target_value, signal_date=order.signal_date
+                        )
                 elif order.action == "sell":
                     self._sell_stock_direct(date, order.stock)
                 executed = len(self.trades) > trades_before and any(

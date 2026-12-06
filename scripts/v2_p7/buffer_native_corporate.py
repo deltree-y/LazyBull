@@ -50,7 +50,13 @@ def _day(value: Any) -> str:
 class NativeCorporateBook(CorporateActionBook):
     """只读事件簿：事件版本按除权生效日已公告的信息选择，不取未来修订。"""
 
-    def __init__(self, *, calendar: Sequence[str], dividend_dir: Path) -> None:
+    def __init__(
+        self,
+        *,
+        calendar: Sequence[str],
+        dividend_dir: Path,
+        dividend_files: Sequence[Path] | None = None,
+    ) -> None:
         days = tuple(str(day) for day in calendar)
         if not days or days != tuple(sorted(set(days))):
             raise CorporateError("研究公司行为日历必须非空且严格递增")
@@ -59,10 +65,15 @@ class NativeCorporateBook(CorporateActionBook):
         self.undated_problems: list[dict[str, Any]] = []
         self.zero_effect_summary: dict[str, Any] = {}
         self.settled_before_start_proofs: list[dict[str, Any]] = []
+        self.dividend_files = tuple(dividend_files) if dividend_files is not None else None
         super().__init__(calendar=days, dividend_dir=dividend_dir, cutoff=days[-1])
 
     def _load(self, directory: Path) -> None:
-        paths = sorted(directory.glob("*.parquet"))
+        paths = (
+            sorted(directory.glob("*.parquet"))
+            if self.dividend_files is None
+            else self.dividend_files
+        )
         if not paths:
             raise CorporateError(f"研究公司行为分区缺件：{directory}")
         frames = []

@@ -172,6 +172,7 @@ def bootstrap_diff(
     repetitions: int = 2000,
     seed: int = 42,
     label: str = "",
+    anchor_nav: float | None = None,
 ) -> Dict[str, Any]:
     """配对日收益的 20 日循环块自举（同一组索引；CAGR/MDD 差分位数）。
 
@@ -181,6 +182,8 @@ def bootstrap_diff(
     dates_r = frame_right["trade_date"].tolist()
     if dates_l != dates_r:
         raise MetricsError(f"{label} 配对自举日期轴不一致")
+    if anchor_nav is not None and (not np.isfinite(anchor_nav) or anchor_nav <= 0):
+        raise MetricsError(f"{label} 配对自举现金锚必须为有限正值")
     returns_l = _daily_returns(frame_left)
     returns_r = _daily_returns(frame_right)
     n = len(returns_l)
@@ -195,6 +198,9 @@ def bootstrap_diff(
         cagr_r = float(np.prod(1.0 + returns_r[indices]) ** (252.0 / n) - 1.0)
         curve_l = np.cumprod(1.0 + returns_l[indices])
         curve_r = np.cumprod(1.0 + returns_r[indices])
+        if anchor_nav is not None:
+            curve_l = np.concatenate(([anchor_nav], anchor_nav * curve_l))
+            curve_r = np.concatenate(([anchor_nav], anchor_nav * curve_r))
         mdd_l = float(((curve_l / np.maximum.accumulate(curve_l)) - 1.0).min())
         mdd_r = float(((curve_r / np.maximum.accumulate(curve_r)) - 1.0).min())
         cagr_diffs[rep] = cagr_r - cagr_l

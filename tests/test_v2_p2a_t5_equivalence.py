@@ -1027,8 +1027,11 @@ def test_importer_package_of_scanned_files_exact():
     纯函数从 buy_execution.py 整体搬出，函数体逐字保留、import 改指，行为逐位一致；
     动因 = buy_execution.py 1210 行超文件行数硬上限 1200，按既有 D8 提取式拆分模式处理），
     扫描面 48→49（+1）；__init__.py 5 个不变。）
+    （2026-11-27 P7 A 研究现金账户：core/execution 新增 slot_binding，保留研究预约
+    源身份并在成交前后绑定；默认宿主不创建预约，旧链输出逐位一致。扫描面 49→50；
+    __init__.py 5 个不变。）
     """
-    assert len(_V2_CORE_SCAN_FILES) == 49
+    assert len(_V2_CORE_SCAN_FILES) == 50
     assert len(_V2_CORE_INIT_FILES) == 5
     for path in _V2_CORE_SCAN_FILES:
         expected = ".".join(path.resolve().parent.relative_to(_REPO_ROOT).parts)

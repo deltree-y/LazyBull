@@ -64,6 +64,7 @@ def build_baseline_inputs(
     identity: Mapping[str, Any],
     *,
     allowed_empty: Sequence[str] = (),
+    full_calendar: Sequence[str] | None = None,
 ) -> Any:
     """构造 ``BaselineInputs``（与旧 A 三段拼接产物同 schema；ranked 全域校验）。
 
@@ -87,7 +88,7 @@ def build_baseline_inputs(
             f"空排名日 {unexpected_empty[:5]}… 在 ranked 中出现但登记为空（口径冲突）"
         )
     _validate_ranked(ranked)
-    full = _days(load_full_calendar(), "run-a 全日历")
+    full = _days(load_full_calendar() if full_calendar is None else full_calendar, "run-a 全日历")
     price_days = tuple(day for day in full if WARMUP_START <= day <= days[-1])
     if not price_days or price_days[0] >= days[0]:
         raise AccountError("价格预热起点必须早于现金起步")
@@ -368,6 +369,27 @@ def load_prices_with_identity(root: Path, inputs: Any) -> Tuple[Any, Dict[str, A
     return load_baseline_prices(Path(root), inputs)
 
 
+def _account_engine(
+    root: Path,
+    ranked: Any,
+    capital: int,
+    corporate_book: Any,
+    cost_override: Any,
+    factory: Callable[..., Any] | None,
+) -> Any:
+    from scripts.v2_p7.cashflow_sleeve_split.account_engine import CashflowAccountEngine
+    from scripts.v2_p7.operating_monthly_baseline import engine_kwargs
+
+    if factory is not None:
+        if cost_override is not None:
+            raise AccountError("指定账户引擎时由装配函数绑定费用")
+        return factory(root, ranked, capital, corporate_book)
+    kwargs = engine_kwargs(Path(root), ranked, capital, False)
+    if cost_override is not None:
+        kwargs["cost_model"] = cost_override
+    return CashflowAccountEngine(**kwargs, corporate_book=corporate_book)
+
+
 def run_account(
     root: Path,
     *,
@@ -380,6 +402,9 @@ def run_account(
     cost_override: Any = None,
     label: str = "",
     progress: Callable[[int, int], None] | None = None,
+    engine_factory: Callable[..., Any] | None = None,
+    failure_hook: Callable[[Any, Exception, int], None] | None = None,
+    result_hook: Callable[[Dict[str, Any]], None] | None = None,
 ) -> Dict[str, Any]:
     """单账户原生回放，所有主账户和压力账户共用实际槽位检查。
 
@@ -387,11 +412,9 @@ def run_account(
     （滑点双边 10bp）；其余校验、驱动、锚日、守恒门与输出形态逐行一致。
     """
     from scripts.v2_p7.buffer_native_replay import initialize_driver, write_json
-    from scripts.v2_p7.cashflow_sleeve_split.account_engine import CashflowAccountEngine
     from scripts.v2_p7.operating_monthly_baseline import (
         baseline_result_payload,
         cash_anchor,
-        engine_kwargs,
         validate_account,
     )
 
@@ -405,10 +428,9 @@ def run_account(
         raise AccountError("公司行为事件簿与现金锚点/执行日历不一致")
     mark = time.perf_counter()
     output.mkdir(parents=True, exist_ok=False)
-    kwargs = engine_kwargs(Path(root), inputs.ranked, capital, False)
-    if cost_override is not None:
-        kwargs["cost_model"] = cost_override
-    engine = CashflowAccountEngine(**kwargs, corporate_book=corporate_book)
+    engine = _account_engine(
+        root, inputs.ranked, capital, corporate_book, cost_override, engine_factory
+    )
     dates = [pd_ts(day) for day in days]
     initialize_driver(engine, dates, prices, indexes)
     daily, state = cash_anchor(inputs.anchor, capital)
@@ -426,6 +448,8 @@ def run_account(
         validation = validate_account(result, initial_capital=capital)
         if not validation["valid"]:
             raise AccountError(f"账户守恒失败：{validation['violations'][:3]}")
+        if result_hook is not None:
+            result_hook(result)
     except Exception as error:
         write_json(
             output / "failure.json",
@@ -436,6 +460,8 @@ def run_account(
                 "economic_success_claimed": False,
             },
         )
+        if failure_hook is not None:
+            failure_hook(engine, error, capital)
         raise
     result["validation"] = validation
     result["baseline_identity"] = {

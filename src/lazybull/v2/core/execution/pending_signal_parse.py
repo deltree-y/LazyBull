@@ -11,6 +11,8 @@ from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
+from src.lazybull.v2.core.execution.slot_binding import carry_reservation
+
 
 def _pop_pending_signal(
     engine,
@@ -112,11 +114,14 @@ def _sync_slot_weights_with_signals(
             slot_stock = slot.get("stock")
             if slot_stock in signals and slot_stock not in seen_slot_stocks:
                 ordered_slot_weights.append(
-                    {
-                        "stock": slot_stock,
-                        "weight": float(signals[slot_stock]),
-                        "instruction_shares": instruction_shares.get(slot_stock),
-                    }
+                    carry_reservation(
+                        slot,
+                        {
+                            "stock": slot_stock,
+                            "weight": float(signals[slot_stock]),
+                            "instruction_shares": instruction_shares.get(slot_stock),
+                        },
+                    )
                 )
                 seen_slot_stocks.add(slot_stock)
         for stock, weight in signals.items():

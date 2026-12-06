@@ -66,6 +66,11 @@ from src.lazybull.v2.core.execution.pending_signal_parse import (  # noqa: F401 
     _pop_pending_signal,
     _sync_slot_weights_with_signals,
 )
+from src.lazybull.v2.core.execution.slot_binding import (
+    RESERVATION,
+    carry_reservation,
+    reservation_scope,
+)
 
 
 def _prepare_pending_buy_context(
@@ -160,17 +165,19 @@ def _record_buy_execution(
     stock: str,
     target_value: float,
     requested_shares: Optional[int] = None,
+    reservation: Optional[str] = None,
 ) -> bool:
     """执行买入并按成交结果登记（D8 提取件，顺序不变）。"""
     trades_before = len(engine.trades)
 
-    engine._buy_stock(
-        date,
-        stock,
-        target_value,
-        signal_date=signal_date,
-        requested_shares=requested_shares,
-    )
+    with reservation_scope(engine, reservation):
+        engine._buy_stock(
+            date,
+            stock,
+            target_value,
+            signal_date=signal_date,
+            requested_shares=requested_shares,
+        )
 
     trade_executed = (
         len(engine.trades) > trades_before
@@ -310,6 +317,7 @@ def _execute_slot_matched_buys(engine, date: pd.Timestamp, ctx: Dict) -> Dict:
             candidate_stock,
             target_value,
             requested_shares=requested_shares,
+            reservation=slot.get(RESERVATION),
         )
 
     def _on_reject(slot: Dict, candidate_stock: str, reason: str) -> None:
@@ -456,7 +464,9 @@ def _register_unfilled_slots(engine, date: pd.Timestamp, ctx: Dict, run: Dict) -
     remaining_unfilled_slots = []
     for slot in match_result.unfilled:
         weight = float(slot["weight"])
-        remaining_unfilled_slots.append({"stock": slot["stock"], "weight": weight})
+        remaining_unfilled_slots.append(
+            carry_reservation(slot, {"stock": slot["stock"], "weight": weight})
+        )
         state = slot_states.setdefault(
             id(slot), {"last_reason": "候选耗尽", "failure_recorded": False}
         )
@@ -581,7 +591,9 @@ def _build_residual_pending(
                 remaining.append(item)
                 continue
             pending[candidate] = float(item["weight"])
-            slot_rows.append({"stock": candidate, "weight": float(item["weight"])})
+            slot_rows.append(
+                carry_reservation(item, {"stock": candidate, "weight": float(item["weight"])})
+            )
             completion_meta[candidate] = {
                 "original_signal_date": item_meta.get("original_signal_date") or signal_date,
                 "attempts": int(item_meta.get("attempts") or 0),

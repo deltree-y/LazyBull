@@ -2,14 +2,11 @@
 """v2 补位规划辅助函数（从 buy_execution 拆出，行为不变）。"""
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 import pandas as pd
-from loguru import logger
-
-from src.lazybull.v2.common.date_utils import to_trade_date_str
 from src.lazybull.v2.common.trade_status import is_tradeable
-from src.lazybull.v2.core.decision.sizing import compute_lot_shares
+from src.lazybull.v2.core.execution.slot_binding import RESERVATION, reservation_scope
 
 
 def _record_completion_skip_for_slot(
@@ -91,7 +88,8 @@ def _completion_buy_loop(
 
             # 可交易，尝试买入
             target_value = current_value * weight
-            engine._buy_stock(date, stock, target_value, signal_date=original_signal_date)
+            with reservation_scope(engine, slot_weight_info.get(RESERVATION)):
+                engine._buy_stock(date, stock, target_value, signal_date=original_signal_date)
 
             # 检查是否买入成功
             if stock in engine.positions:

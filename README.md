@@ -1796,6 +1796,7 @@ LazyBull/
 - [成交额过滤指南](docs/guide/amount_filter_guide.md): 成交额过滤功能说明与配置
 - [分批调仓指南](docs/guide/batch_rebalance_guide.md): 分批调仓功能说明与配置
 - [止损触发指南](docs/guide/stop_loss_guide.md): 止损触发功能说明与配置
+- A 袖旧实验的代码、测试、模型与账本可在项目内按清单回查。[归档回执](docs/reports/a_full_source_rebuild_d_drive_archive_20261206.md)
 - [重大变更说明](docs/BREAKING_CHANGES.md): v0.4.0 版本的 Breaking Changes ⚠️ 重要
 - [项目更新记录](docs/PR/UPDATES.md): 历史版本更新说明
 - [重构总结](docs/PR/REFACTOR_SUMMARY.md): 代码重构文档
