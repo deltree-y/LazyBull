@@ -108,25 +108,50 @@ def _flow(key: FileKey) -> pd.DataFrame:
     return row
 
 
-def _north(raw: Path, day: str, frame: pd.DataFrame, calendar: tuple[str, ...]) -> pd.DataFrame:
+def _north_coverage_end(folder: Path, day: str) -> str | None:
+    """只核对后继原件的日期键，历史信号的资金数值仍只取到信号日。"""
+    name = f"{pd.Timestamp(day):%Y-%m-%d}.parquet"
+    successor = min((p for p in folder.glob("????-??-??.parquet") if p.name > name), default=None)
+    if successor is None:
+        return None
+    dates = pd.read_parquet(successor, columns=["trade_date"]).trade_date
+    stamp = successor.stem.replace("-", "")
+    if len(dates) != 1 or str(dates.iat[0]) != stamp:
+        raise ValueError(f"北向后继日表记录或日期不符 {successor}")
+    return stamp
+
+
+def north_flow_day(raw: Path, day: str, calendar: Sequence[str]) -> dict[str, float]:
+    """从同一份北向原始日分区计算 A2.0 当日的市场级广播值。"""
     loc = calendar.index(day)
     window = list(calendar[max(0, loc - 85) : loc + 1])
     folder = raw / "moneyflow_hsgt"
     if not folder.is_dir():
         raise FileNotFoundError(f"缺北向资金原件目录 {folder}")
     files = [folder / f"{pd.Timestamp(d):%Y-%m-%d}.parquet" for d in window]
-    pieces = [_flow(file_key(p)) for p in files if p.is_file()]
+    available = [p for p in files if p.is_file()]
+    if not available:
+        if day >= "20141117":
+            raise FileNotFoundError(f"A2.0 {day} 缺北向资金窗口")
+        return {}
+    coverage_end = None if available[-1] == files[-1] else _north_coverage_end(folder, day)
+    lookup = build_north_flow_lookup_by_date(
+        pd.concat([_flow(file_key(p)) for p in available]),
+        [day],
+        calendar_dates=window,
+        coverage_end=coverage_end,
+    )
+    return lookup.get(day, {})
+
+
+def _north(raw: Path, day: str, frame: pd.DataFrame, calendar: tuple[str, ...]) -> pd.DataFrame:
+    values = north_flow_day(raw, day, calendar)
     cols = frame.columns.intersection(NORTH_NET_BUY_COLS)
     existing = frame.loc[:, cols].copy()
-    if not pieces:
-        if day >= "20141117" or existing.notna().any().any():
-            raise FileNotFoundError(f"A2.0 {day} 缺北向资金窗口")
-        return existing
-    lookup = build_north_flow_lookup_by_date(pd.concat(pieces), [day], calendar_dates=window)
     for col in cols:
         known = existing[col].dropna().to_numpy(dtype="float32")
         if known.size:
-            value = lookup.get(day, {}).get(col, np.nan)
+            value = values.get(col, np.nan)
             if not np.equal(known, np.float32(value)).all():
                 raise ValueError(f"A2.0 {day} {col} 与北向结构化原件不符")
             existing[col] = existing[col].fillna(value)

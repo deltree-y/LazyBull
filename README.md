@@ -392,6 +392,10 @@ python scripts/bot_service.py
 
 在批处理命令后加 `-PlanOnly` 可先查看窗口和行情覆盖。启动 Bot 后，首日在钉钉发送 `trade YYYYMMDD`，后续每个开市日收盘后发送 `trade next`。树莓派继续使用 `scripts/respi/lcd35_display.py`，其 SMB 配置指向新账户。
 
+WF 终端日志只显示 INFO 及以上级别，每条日志显示时间和正文。
+
+相同代码、数据和参数下，使用原批次号可续跑 WF。修复代码后重跑时，请用 `-BatchId` 指定新批次号，发布模型时选用该批次下的 `deploy/registry`。
+
 **纸面交易特点：**
 - T0/T1 分离工作流（T0 收盘后生成信号，T1 执行调仓）
 - 完整的持久化（账户状态、交易记录、净值曲线）

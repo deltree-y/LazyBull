@@ -12,7 +12,9 @@ from src.lazybull.data.market_history import MarketSources, day_path
 from src.lazybull.data.prelabel_history import _MOTHER
 from src.lazybull.data.sw_industry_pit import normalize_events, select_batch
 from src.lazybull.factors.announcement_utils import choose_revisions, with_availability
+from src.lazybull.factors.north_flow import NORTH_NET_BUY_COLS, build_north_flow_lookup_by_date
 from src.lazybull.features.builder.value_section import _baseline_fields
+from src.lazybull.features.runtime_disclosures import build_disclosures
 from src.lazybull.v2.store.data_store import PanelDataStore
 
 
@@ -196,3 +198,90 @@ def test_new_day_without_common_partition_uses_raw_builder(tmp_path, monkeypatch
     quote = pd.DataFrame(index=pd.Index(["A"], name="ts_code"))
     assert _baseline_fields(tmp_path, day, quote, ["x"]).at["A", "x"] == 0.5
     assert calls == [(tmp_path, day)]
+
+
+@pytest.fixture
+def north_flow_history(tmp_path):
+    """按 TuShare moneyflow_hsgt 分区结构构造休市、恢复和末尾尚未披露的窗口。"""
+    calendar = [
+        "20190418", "20190419", "20190422", "20190423", "20190509",
+        "20190510", "20190513", "20190514", "20190515",
+    ]
+    source = pd.DataFrame(
+        {
+            "trade_date": ["20190418", "20190423", "20190509", "20190510", "20190514"],
+            "north_money": ["0.0", "-6497.7", "-5680.95", "0.0", "-10899.67"],
+        }
+    )
+    for day, group in source.groupby("trade_date"):
+        path = day_path(tmp_path, "raw/moneyflow_hsgt", day)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        group.to_parquet(path, index=False)
+    reference = build_north_flow_lookup_by_date(source, calendar, calendar_dates=calendar)
+    return calendar, reference
+
+
+@pytest.mark.parametrize("day", ["20190419", "20190422", "20190510", "20190513", "20190514"])
+def test_a20_north_matches_full_raw_on_both_sides_of_holiday(tmp_path, north_flow_history, day):
+    calendar, reference = north_flow_history
+    expected = pd.Series(reference[day])[NORTH_NET_BUY_COLS]
+    # 有原件的零净买入日保留滚动值；内部休市为中性，恢复日的窗口计入休市。
+    frame = pd.DataFrame([expected, expected * np.nan], index=pd.Index(["B", "A"], name="ts_code"))
+    actual = build_disclosures(tmp_path, day, frame, calendar)
+    assert actual.index.equals(frame.index)
+    np.testing.assert_allclose(actual, np.tile(expected, (2, 1)))
+
+
+def test_a20_north_trailing_gap_stays_missing(tmp_path, north_flow_history):
+    calendar, reference = north_flow_history
+    day = calendar[-1]
+    assert day not in reference
+    frame = pd.DataFrame(np.nan, columns=NORTH_NET_BUY_COLS, index=["A"])
+    assert build_disclosures(tmp_path, day, frame, calendar).isna().to_numpy().all()
+    frame["north_net_buy"] = 0.0
+    with pytest.raises(ValueError, match=rf"{day}.*north_net_buy"):
+        build_disclosures(tmp_path, day, frame, calendar)
+
+
+@pytest.mark.parametrize("day", ["20190513", "20190514"])
+def test_a20_north_still_rejects_divergent_base(tmp_path, north_flow_history, day):
+    calendar, reference = north_flow_history
+    frame = pd.DataFrame({"north_net_buy": [reference[day]["north_net_buy"] + 1]}, index=["A"])
+    with pytest.raises(ValueError, match=rf"{day}.*north_net_buy"):
+        build_disclosures(tmp_path, day, frame, calendar)
+
+
+def test_a20_north_keeps_columns_missing_across_whole_frozen_section(tmp_path, north_flow_history):
+    calendar, _ = north_flow_history
+    frame = pd.DataFrame(np.nan, columns=NORTH_NET_BUY_COLS, index=["A"])
+    assert build_disclosures(tmp_path, "20190513", frame, calendar).isna().to_numpy().all()
+
+
+def test_a20_north_rejects_invalid_successor_partition(tmp_path, north_flow_history):
+    calendar, reference = north_flow_history
+    successor = day_path(tmp_path, "raw/moneyflow_hsgt", "20190514")
+    pd.DataFrame({"trade_date": ["20190515"], "north_money": ["0.0"]}).to_parquet(successor)
+    frame = pd.DataFrame({"north_net_buy": [reference["20190513"]["north_net_buy"]]}, index=["A"])
+    with pytest.raises(ValueError, match=r"2019-?05-?14"):
+        build_disclosures(tmp_path, "20190513", frame, calendar)
+
+
+def test_a20_north_uses_only_successor_date_past_simulation_cutoff(
+    tmp_path, north_flow_history, monkeypatch
+):
+    calendar, reference = north_flow_history
+    day = "20190513"
+    successor = day_path(tmp_path, "raw/moneyflow_hsgt", "20190514")
+    reads = []
+    read_parquet = pd.read_parquet
+
+    def capture_columns(path, *args, **kwargs):
+        if path == successor:
+            reads.append(kwargs.get("columns"))
+        return read_parquet(path, *args, **kwargs)
+
+    monkeypatch.setattr(pd, "read_parquet", capture_columns)
+    frame = pd.DataFrame({"north_net_buy": [reference[day]["north_net_buy"]]}, index=["A"])
+    result = build_disclosures(tmp_path, day, frame, [d for d in calendar if d <= day])
+    assert result.at["A", "north_net_buy"] == reference[day]["north_net_buy"]
+    assert reads == [["trade_date"]]

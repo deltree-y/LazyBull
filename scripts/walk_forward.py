@@ -12,6 +12,7 @@ from pathlib import Path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+from src.lazybull.common.logger import setup_logger
 from src.lazybull.ml.walk_forward.backtest import run_oos_backtest
 from src.lazybull.ml.walk_forward.cli import (
     _normalize_selected_split_indices,
@@ -171,6 +172,7 @@ def main():
         parser.add_argument("--batch-id")
         parser.add_argument("--plan-only", action="store_true")
         args = parser.parse_args()
+        setup_logger(log_level="INFO")
         result = run_v2(args)
         if not args.plan_only:
             print(f"v2 价值袖部署候选已登记 {result}")

@@ -89,6 +89,8 @@ def build_north_flow_lookup_by_date(
     hsgt_df: pd.DataFrame,
     trading_dates: List[str],
     calendar_dates: Optional[List[str]] = None,
+    *,
+    coverage_end: Optional[str] = None,
 ) -> Dict[str, Dict[str, float]]:
     """构建北向资金市场级因子查询表
 
@@ -100,6 +102,7 @@ def build_north_flow_lookup_by_date(
         hsgt_df: moneyflow_hsgt 原始 DataFrame, 需含 trade_date, north_money
         trading_dates: 需要输出的交易日列表 (YYYYMMDD 字符串)
         calendar_dates: 滚动计算使用的完整 A 股交易日历，默认与输出日期相同
+        coverage_end: 已由原始分区日期键证实的覆盖终点，仅用于识别内部缺日
 
     Returns:
         Dict[trade_date -> Dict[col_name -> float]]
@@ -127,7 +130,7 @@ def build_north_flow_lookup_by_date(
     # 港股休市但 A 股开市时接口无记录。内部休市金额按 0 进入后续滚动窗口；
     # 源数据末尾之后不补值，避免掩盖下载滞后或接口故障。
     source_start = str(df["trade_date"].min())
-    source_end = str(df["trade_date"].max())
+    source_end = max(str(df["trade_date"].max()), coverage_end or "")
     source_dates = set(df["trade_date"])
     calculation_dates = calendar_dates if calendar_dates is not None else trading_dates
     neutralized_dates = sorted(

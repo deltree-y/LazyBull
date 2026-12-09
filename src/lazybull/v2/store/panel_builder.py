@@ -592,20 +592,6 @@ class V2PanelBuilder:
             )
 
 
-def _north_values(loader: DataLoader, calendar: list[str], day: str) -> dict[str, float]:
-    """完整交易日历是北向滚动、连续值及市场广播的分母。"""
-    from src.lazybull.factors.north_flow import build_north_flow_lookup_by_date
-
-    index = calendar.index(day)
-    dates = calendar[max(0, index - 85) : index + 1]
-    raw = loader.load_moneyflow_hsgt(dates[0], day)
-    if raw is None:
-        if day < "20141117" and (loader.storage.raw_path / "moneyflow_hsgt").is_dir():
-            return {}
-        raise FileNotFoundError(f"A2.0 缺北向历史窗口 {dates[0]} 至 {day}")
-    return build_north_flow_lookup_by_date(raw, [day], calendar_dates=dates).get(day, {})
-
-
 def _require_value_base_sources(root: Path, day: str) -> None:
     from src.lazybull.data.market_history import day_path
 
@@ -682,6 +668,7 @@ def build_value_base(data_root: str | Path, day: str) -> Path:
     import pyarrow.parquet as pq
     from src.lazybull.data.market_history import market_calendar
     from src.lazybull.factors.north_flow import NORTH_COLS
+    from src.lazybull.features.runtime_disclosures import north_flow_day
     from src.lazybull.v2.common.model_schema import VALUE_FEATURE_CANDIDATES
 
     root = Path(data_root)
@@ -704,7 +691,7 @@ def build_value_base(data_root: str | Path, day: str) -> Path:
     _require_value_base_sources(root, day)
     storage = Storage(root_path=str(root))
     loader = DataLoader(storage)
-    north = _north_values(loader, calendar, day)
+    north = north_flow_day(root / "raw", day, calendar)
     industry = loader.load_shenwan_industry()
     if industry is None or industry.empty:
         raise FileNotFoundError("A2.0 基础特征缺申万行业映射")

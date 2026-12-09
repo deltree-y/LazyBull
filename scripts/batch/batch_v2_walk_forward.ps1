@@ -1,8 +1,8 @@
 param(
     [ValidatePattern('^[0-9]{8}$')][string]$FinalDate = '20261031',
-    [ValidateRange(1, 100)][int]$SplitCount = 14,
+    [ValidateRange(1, 100)][int]$SplitCount = 3,
     [ValidateRange(1, 120)][int]$TestWindowMonths = 6,
-    [string]$BatchId = "value_$FinalDate",
+    [string]$BatchId = "value_$FinalDate"+"_wf3",
     [ValidateRange(1, [int]::MaxValue)][int]$InitialCapital = 1000000,
     [switch]$PlanOnly
 )

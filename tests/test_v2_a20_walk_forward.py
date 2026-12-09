@@ -1,6 +1,7 @@
 """以合成行情跑现有 CLI、v2 训练器、原生折外交易、发布和恢复。"""
 
 import json
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -24,6 +25,44 @@ from src.lazybull.v2.train.value_frames import (
 from src.lazybull.v2.train.walk_forward import training_core
 from src.lazybull.v2.train.walk_forward.data_state import restore_fold
 from src.lazybull.v2.train.walk_forward.utils import generate_walk_forward_splits_by_count
+
+
+def test_v2_wf_cli_uses_compact_info_logging():
+    # 在独立进程中初始化 Loguru，避免影响其他测试的日志配置。
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-X",
+            "utf8",
+            "-c",
+            """
+from loguru import logger
+from scripts import walk_forward
+
+def emit_wf_logs(args):
+    for level in ('TRACE', 'DEBUG', 'INFO', 'SUCCESS', 'WARNING', 'ERROR', 'CRITICAL'):
+        logger.log(level, f'wf-{level.lower()}-message')
+    return 'mock-registry'
+
+walk_forward.run_v2 = emit_wf_logs
+walk_forward.main()
+""",
+            "--engine",
+            "v2",
+            "--final-date",
+            "20261031",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    )
+    assert "mock-registry" in result.stdout
+    assert "wf-trace-message" not in result.stderr
+    assert "wf-debug-message" not in result.stderr
+    assert "emit_wf_logs" not in result.stderr
+    for level in ("info", "success", "warning", "error", "critical"):
+        assert result.stderr.count(f"wf-{level}-message") == 1
 
 
 def test_window_on_bounded_calendar():
