@@ -83,6 +83,53 @@ def test_cashflow_ann_date_incremental_query_uses_6400_pagination(monkeypatch):
 
     assert client.calls
     assert {call["limit"] for call in client.calls} == {6400}
+    # 必须显式请求完整字段：cashflow_vip 默认字段集不含 free_cashflow/net_profit，
+    # 缺省会让新写入分区的 fcf 整列为空（实测 2026Q3 分区 5602 行仅 3 行有值）。
+    assert {call["fields"] for call in client.calls} == {CASHFLOW_DEFAULT_FIELDS}
+
+
+def test_refresh_one_cashflow_period_requests_full_cashflow_fields():
+    """修订刷新同样必须带完整字段集，否则修订行会覆盖成空 fcf。"""
+    client = _FakeQueryClient()
+    existing = pd.DataFrame(
+        {
+            "ts_code": ["000001.SZ"],
+            "ann_date": ["20260428"],
+            "f_ann_date": ["20260428"],
+            "end_date": ["20260630"],
+        }
+    )
+    storage = _RefreshStorage(partitions={"20260630": existing})
+
+    _refresh_cashflow_revisions_if_due(client, storage, "20260828")
+
+    assert client.calls
+    assert {call["fields"] for call in client.calls} == {CASHFLOW_DEFAULT_FIELDS}
+
+
+def test_try_download_cashflow_bulk_fallback_requests_full_fields(monkeypatch):
+    """数据不足触发季度批量兜底时同样必须带完整字段集。"""
+    captured = {}
+
+    def _fake_bulk(*_args, **kwargs):
+        captured.update(kwargs)
+        return None
+
+    monkeypatch.setattr(
+        "src.lazybull.features.ensure.downloads._bulk_download_by_period", _fake_bulk
+    )
+    monkeypatch.setattr(
+        "src.lazybull.features.ensure.downloads._load_all_partitions",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        "src.lazybull.features.ensure.downloads.DataLoader.load_cashflow",
+        lambda *_args, **_kwargs: None,
+    )
+
+    _try_download_cashflow(_FakeQueryClient(), _RefreshStorage(), "20260828")
+
+    assert captured["fields"] == CASHFLOW_DEFAULT_FIELDS
 
 
 class _FakeQueryClient:
@@ -93,7 +140,9 @@ class _FakeQueryClient:
         self.rows_per_page = rows_per_page
 
     def query(self, api_name, fields="", limit=0, offset=0, **kwargs):
-        self.calls.append({"api": api_name, "limit": limit, "offset": offset, **kwargs})
+        self.calls.append(
+            {"api": api_name, "fields": fields, "limit": limit, "offset": offset, **kwargs}
+        )
         # 返回空页即可终止翻页
         return pd.DataFrame()
 

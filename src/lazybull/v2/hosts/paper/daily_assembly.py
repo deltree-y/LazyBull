@@ -128,6 +128,7 @@ from src.lazybull.v2.hosts.paper.coverage_gate import (  # noqa: F401 —— re-
     CoverageOutcome,
     evaluate_coverage,
 )
+from src.lazybull.v2.hosts.paper.readiness_evidence import value_ranking_note
 from src.lazybull.v2.store.data_store import PanelDataStore
 
 #: 精确列级生产者：输入当日日期与当前特征帧，返回与该帧索引完全对齐的 Series；
@@ -931,11 +932,6 @@ def _log_readiness(report: ReadinessReport) -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# 对外入口
-# ---------------------------------------------------------------------------
-
-
 def require_market_close(day: str, now: pd.Timestamp) -> None:
     """上交所当日 15:00 收盘之后才能发布实时候选及指令。"""
 
@@ -953,22 +949,28 @@ def _assemble_ranked_day(
     sell_price: str | None,
     live: bool,
 ) -> DailyAssembly:
-    """按发布模型的时点资格准备日榜，缺源与模型合法空榜分别记账。"""
+    """按发布模型的时点资格准备全榜，记录当日空榜原因。"""
     if day <= model.model_asof:
         raise ValueError(f"A2.0 信号日 {day} 必须晚于训练截止日 {model.model_asof}")
     if live:
         require_market_close(day, pd.Timestamp.now(tz="Asia/Shanghai"))
     gaps = _check_price_today(price, day, sell_price)
     rows, missing_rates = 0, {}
+    missing_columns = []
     note = "A2.0 结构化资格与模型输入"
     if not gaps:
         try:
             inputs = store.load_value_inputs(day, model.input_columns)
             rows = len(inputs)
-            missing_rates = inputs[model.feature_columns].isna().mean().to_dict() if rows else {}
-            board = model.rank(day, inputs)[["trade_date", "ts_code", "score"]]
-            frames[day] = board
-            note += f"，合格 {rows}，入榜 {len(board)}"
+            required = pd.Index(["trade_date", "ts_code", *model.input_columns])
+            missing_columns = required.difference(inputs.columns, sort=False).tolist()
+            if missing_columns:
+                gaps.append(f"A2.0 {day} 缺少评分输入列 {missing_columns}")
+            else:
+                missing_rates = inputs[model.feature_columns].isna().mean().to_dict() if rows else {}
+                board = model.rank(day, inputs)[["trade_date", "ts_code", "score"]]
+                note = value_ranking_note(rows, len(board), missing_rates)
+                frames[day] = board
         except FileNotFoundError as exc:
             gaps.append(f"A2.0 当日资料缺失（{day}）：{exc}")
     readiness = ReadinessReport(
@@ -978,7 +980,7 @@ def _assemble_ranked_day(
         row_count=rows,
         row_count_band=(float("nan"), float("nan")),
         column_missing_rates=missing_rates,
-        uncovered_columns=[],
+        uncovered_columns=missing_columns,
         derived_family_note=note,
         coverage_members=[
             {"model_version": model.model_version, "a20_model_sha256": model.model_sha256}

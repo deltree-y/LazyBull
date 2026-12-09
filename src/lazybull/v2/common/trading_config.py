@@ -119,6 +119,10 @@ class TradingConfig:
     downside_penalty: float = 0.0
     downside_penalty_column: str = "downside_vol_20"
 
+    # ── 信号层全空列放行（数据源临时滞后时避免整天停摆） ──
+    # False = 维持硬拒语义（全空列拒绝预测）；True = 降为 WARNING 并按缺失值参与预测。
+    allow_all_empty_features: bool = False
+
     # ── 其他（仅 paper_trade 使用，backtest 不需要） ──
     buy_price: str = "close"
     sell_price: str = "open"

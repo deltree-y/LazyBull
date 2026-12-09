@@ -106,6 +106,7 @@ class MLSignal(Signal):
         verbose: bool = True,
         downside_penalty: float = 0.0,
         downside_penalty_column: str = "downside_vol_20",
+        allow_all_empty_features: bool = False,
     ):
         """初始化 ML 信号
 
@@ -121,6 +122,10 @@ class MLSignal(Signal):
             downside_penalty: 已退役参数（A5 摘除，P2a D6；签名保留 B3）——
                 仅接受 0.0，>0 构造即 ValueError fail-fast
             downside_penalty_column: 已退役参数（签名保留 B3，不再参与任何逻辑）
+            allow_all_empty_features: 全空列是否放行（默认 False = 维持硬拒语义）。
+                开启后，整列全空的特征降为 WARNING 并按缺失值参与预测
+                （XGBoost 原生处理 NaN），用于数据源临时滞后（如季度字段未生成）
+                时避免整天停止预测；数据补齐后下一次构建自动恢复真实值。
         """
         super().__init__("ml_signal")
         self.top_n = top_n
@@ -144,6 +149,9 @@ class MLSignal(Signal):
                 "v2 信号层仅支持 λ=0（与基线逐位一致）"
             )
         self.downside_penalty_column = str(downside_penalty_column)
+        # 全空列放行：默认 False（保持原硬拒语义）；纸面可在数据源滞后时显式开启，
+        # 让全空列按缺失值参与预测（XGBoost 原生支持 NaN），避免整天停摆。
+        self.allow_all_empty_features = bool(allow_all_empty_features)
         # 延迟加载模型
         self.model = None
         self.metadata = None
@@ -156,7 +164,8 @@ class MLSignal(Signal):
             f"ML 信号初始化: top_n={top_n}, model_version={model_version}, "
             f"min_amount_ma20={min_amount_ma20:.0f}千元, "
             f"total_mv=[{min_total_mv/10000:.0f}亿,{max_total_mv/10000:.0f}亿], "
-            f"exclude_financial={exclude_financial}"
+            f"exclude_financial={exclude_financial}, "
+            f"allow_all_empty_features={self.allow_all_empty_features}"
         )
 
     def update_model_version(self, new_version: int) -> None:
@@ -339,17 +348,27 @@ class MLSignal(Signal):
 
         reject_cols = []
         warn_cols = []
+        tolerated_cols = []
         for col in X.columns:
             reject_reason, warn_reason = _classify_feature_column_quality(
                 col, X[col], self._MISSING_RATE_WARN_THRESHOLD
             )
             if reject_reason is not None:
-                reject_cols.append((col, reject_reason))
+                if self.allow_all_empty_features and reject_reason == "全空":
+                    # 显式开启后，全空列按缺失值参与预测；其余拒绝原因（若有）一律不变。
+                    tolerated_cols.append(col)
+                else:
+                    reject_cols.append((col, reject_reason))
             elif warn_reason is not None:
                 warn_cols.append((col, warn_reason))
 
         for col, reason in reject_cols:
             logger.error(f"特征质量检查未通过: {col} 为{reason}，拒绝本次预测")
+        if tolerated_cols:
+            logger.warning(
+                "特征质量检查放行全空列（allow_all_empty_features=True，按缺失值参与预测）: "
+                f"{', '.join(tolerated_cols)}"
+            )
         if warn_cols:
             detail = "; ".join(f"{col} {reason}" for col, reason in warn_cols)
             logger.warning(f"特征质量检查警告（不阻断预测）: {detail}")

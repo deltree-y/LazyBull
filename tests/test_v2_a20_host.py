@@ -220,20 +220,64 @@ def test_a20_missing_input_then_valid_no_board(account, monkeypatch):
     monkeypatch.setattr(
         factory.PanelDataStore,
         "load_value_inputs",
-        lambda *args: pd.DataFrame(
-            {
-                "ret_1": [float("nan")],
-                "age_days": [3],
-                "trade_date": [day],
-                "ts_code": [_CODES[0]],
-            }
-        ),
+        lambda *args: pd.DataFrame(columns=["trade_date", "ts_code", "ret_1", "age_days"]),
     )
-    bot_service.execute_trade(day)
+    message, _ = bot_service.execute_trade(day)
     assert store.load_account()["cash"] == 1_000_000
     assert not store.load_account()["positions"]
     report = json.loads((root / "runs" / f"readiness_{day}.json").read_text(encoding="utf-8"))
-    assert report["ok"] and "合格 1，入榜 0" in report["derived_family_note"]
+    assert report["ok"] and "无合资格股票" in report["derived_family_note"]
+    assert report["derived_family_note"] in message
+
+
+def test_a20_empty_model_column_keeps_daily_nav_and_reports_quality(account, monkeypatch):
+    root, _ = account
+    day = _CALENDAR_STRS[0]
+    original = factory.PanelDataStore.load_value_inputs
+    monkeypatch.setattr(
+        factory.PanelDataStore, "load_value_inputs",
+        lambda *args: original(*args).assign(ret_1=float("nan")),
+    )
+    text, _ = bot_service.execute_trade(day)
+    proof = root / "runs" / f"readiness_{day}.json"
+    report = json.loads(proof.read_bytes())
+    assert report["ok"] and report["row_count"] == len(_CODES)
+    note = report["derived_family_note"]
+    assert f"合格 {len(_CODES)}，入榜 0" in note and "全空特征：ret_1" in note and note in text
+    nav = pd.read_parquet(root / "nav/nav.parquet")
+    assert nav.total_value.tolist() == [1_000_000]
+    assert not list((root / "instructions").glob("*.parquet"))
+    # 旧版证据只有人数、榜单数及各列缺失率，幂等查询仍能还原原因。
+    report["derived_family_note"] = note.split("，模型质量门")[0]
+    proof.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+    assert note in bot_service.execute_trade(day)[0]
+    assert json.loads(proof.read_bytes()) == report
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_a20_missing_column_or_unexplained_empty_board_blocks_day(account, monkeypatch, missing):
+    root, _ = account
+    day = _CALENDAR_STRS[0]
+    original = factory.PanelDataStore.load_value_inputs
+
+    if missing:
+        monkeypatch.setattr(
+            factory.PanelDataStore, "load_value_inputs",
+            lambda *args: original(*args).drop(columns="age_days"),
+        )
+        reason = "缺少评分输入列.*age_days"
+    else:
+        monkeypatch.setattr(
+            FakeModel, "rank", staticmethod(lambda day, inputs: inputs.iloc[:0].assign(score=0.0))
+        )
+        reason = "评分数量异常"
+    with pytest.raises(PaperHostError, match=reason):
+        bot_service.execute_trade(day)
+    store = PaperStateStore(root_path=str(root))
+    assert store.load_engine_state_blob() is None
+    assert store.load_run_record("t1", day) is None
+    assert not (root / "nav/nav.parquet").exists()
+    assert not list((root / "instructions").glob("*.parquet"))
 
 
 @pytest.mark.parametrize(

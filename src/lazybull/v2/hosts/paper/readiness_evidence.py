@@ -29,6 +29,37 @@ __all__ = [
 ]
 
 
+def value_ranking_note(eligible: int, ranked: int, rates: dict[str, float]) -> str:
+    """A2.0 按合资格股票出全榜；原生输入质量门可因全空特征返回整日空榜。"""
+    note = f"A2.0 结构化资格与模型输入，合格 {eligible}，入榜 {ranked}"
+    if eligible == 0 and ranked == 0:
+        return f"{note}，当日无合资格股票"
+    if ranked == eligible:
+        return note
+    empty = [name for name, rate in rates.items() if rate == 1.0]
+    if ranked == 0 and empty:
+        return f"{note}，模型质量门停止评分，全空特征：{', '.join(empty)}"
+    raise ValueError(f"{note}，评分数量异常，模型质量门无法解释")
+
+
+def read_value_ranking_note(runs_path: Path, day: str) -> str:
+    """幂等查询只读已发布日的就绪证据；旧版空榜记录用原有缺失率解释。"""
+    path = runs_path / f"readiness_{day}.json"
+    try:
+        record = json.loads(path.read_bytes())
+        if not record.get("ok") or record.get("rate_denominator") != "A2.0 当日合资格股票":
+            return ""
+        note = record["derived_family_note"]
+        if note.endswith("，入榜 0"):
+            return value_ranking_note(record["row_count"], 0, record["column_missing_rates"])
+        return note
+    except FileNotFoundError:
+        return ""
+    except (ValueError, OSError, KeyError, AttributeError, TypeError) as exc:
+        logger.warning(f"{day} 无法解释已发布日榜：{exc}")
+        return f"{day} 无法解释已发布日榜，详见就绪证据"
+
+
 def append_quality_summary(text: str, readiness) -> str:
     """推送文本追加数据质量摘要（决策 B2：钉钉呈现关键信息，内容简化）。
 
@@ -36,6 +67,8 @@ def append_quality_summary(text: str, readiness) -> str:
     top 异常列；明细列清单留在 runs 证据，避免消息超长。三档均不阻断日跑，
     仅聚合升级会置 `coverage_blocked=True`。
     """
+    if getattr(readiness, "rate_denominator", None) == "A2.0 当日合资格股票":
+        return f"{text}\n{readiness.derived_family_note}"
     alerts = list(getattr(readiness, "coverage_alerts", []) or [])
     errors = [a for a in alerts if a.get("severity") == "error"]
     warnings = [a for a in alerts if a.get("severity") == "warning"]

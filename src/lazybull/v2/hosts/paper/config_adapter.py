@@ -154,6 +154,8 @@ _PAPER_CONFIG_KEYS = (
     # signal_penalty 区块（λ=0 默认关；>0 由 MLSignal fail-fast）
     "downside_penalty",
     "downside_penalty_column",
+    # signal_quality 区块（全空列放行；默认关 = 维持硬拒语义）
+    "allow_all_empty_features",
 )
 PAPER_CONFIG_TO_V2: Dict[str, str] = {name: name for name in _PAPER_CONFIG_KEYS}
 
@@ -165,8 +167,13 @@ _FLATTEN_SECTION_NAMES = frozenset(CONFIG_SECTION_NAMES) | {"extra"}
 #: ``capital_retention_ratio`` 有专属漂移告警（F19 处置，见 ``to_engine_kwargs``），
 #: 不再列入通用未消费键 debug 审计
 _KNOWN_UNCONSUMED_KEYS = frozenset(
-    {ENGINE_SWITCH_KEY, "weight_method", "capital_retention_ratio", "value_sleeve_version",
-     "a20_model_asof"}
+    {
+        ENGINE_SWITCH_KEY,
+        "weight_method",
+        "capital_retention_ratio",
+        "value_sleeve_version",
+        "a20_model_asof",
+    }
 ) | frozenset(SECTION_DEFAULT_EXTRAS)
 
 

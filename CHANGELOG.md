@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.211.83] - 2026-12-09
+
+- 修复纸面自动补齐现金流数据时未显式请求完整字段的问题。TuShare `cashflow_vip` 默认字段集不含 `free_cashflow` / `net_profit`，ensure 的增量、修订刷新与季度批量三条路径缺省会写出这两列整列为空的分区，进而使 `fcf_yield` → `zscore_fcf_yield` 全空，被信号层质量门拒绝预测。三条路径统一改按 `CASHFLOW_DEFAULT_FIELDS` 请求，并补三组回归断言。
+- 现金流质量因子在 `n_cashflow_act` / `free_cashflow` 缺列或整列为空时输出警告，避免接口漏传字段被静默吞掉。
+- 新增纸面信号层全空列放行开关 `allow_all_empty_features`（默认 false）：开启后整列全空的特征从硬拒降为 WARNING 并按缺失值参与预测（XGBoost 原生处理 NaN），数据源临时滞后时不再整天停止交易；回测/OOS 默认不开。
+- A2.0 基础截面缓存新增失效判定：缓存存在全空列且补录敏感 raw（cashflow / dividend / stk_holdertrade / repurchase / top10_floatholders / report_rc）内容指纹（文件名 + 大小）发生变化时自动重建；例行原样重写不会改指纹，因此数据未补录时不反复重建；数据补齐后无需人工干预即恢复正常值。
+- 已知数据侧残留：TuShare 服务端 2026Q3（`20260930`）的 `free_cashflow` 与 `net_profit` 尚未生成（实测同接口同字段：Q3 5,613 行仅 3 行有值，Q2 6,400 行有 3,980 行）。已按正式下载入口重拉该分区（4,939 → 5,602 行）；该字段补齐前，依赖 `zscore_fcf_yield` 的模型在 Q3 之后仍会跳过预测。
+
+## [0.211.82] - 2026-12-09
+
+- A2.0 纸面日记录区分当日没有合资格股票和模型因输入整列缺失而跳过评分，后者列出缺失的特征。质量门留空时继续按原规则记录日终资产。
+
 ## [0.211.81] - 2026-12-09
 
 - 修复 A2.0 纸面首日回补历史 MACD 时，因个股有报价但无复权因子而整日中断的问题。回补和训练共用按证券对齐的复权价，缺失观测沿用原有 MACD 递推。整日没有可用复权价仍会报错，近期行情继续核对完整证券域。

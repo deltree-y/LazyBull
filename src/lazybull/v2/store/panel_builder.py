@@ -662,6 +662,83 @@ def _save_value_base(base: pd.DataFrame, destination: Path) -> Path:
     return destination
 
 
+#: A2.0 基础截面的"补录敏感" raw 数据域：这些数据集晚到的补偿/修订会改变当日因子值。
+#: 仅用于"缓存已有全空列"时的失效判断——数据源尚未补录时不反复重建（单日构建为分钟级）。
+_VALUE_BASE_REFRESH_SENSITIVE_AREAS = (
+    "raw/cashflow",
+    "raw/dividend",
+    "raw/stk_holdertrade",
+    "raw/repurchase",
+    "raw/top10_floatholders",
+    "raw/report_rc",
+)
+
+#: 结构性天然全空的列前缀（沪深港通 2014-11 开通前无该口径数据，属设计状态）。
+_STRUCTURAL_EMPTY_PREFIXES = ("north_",)
+
+#: 缓存里记录"本次构建依赖的补录敏感 raw 指纹"的 attrs 键。
+_REFRESH_FINGERPRINT_ATTR = "refresh_fingerprint"
+
+
+def _all_empty_value_columns(frame: pd.DataFrame) -> list[str]:
+    """返回整列全空的值列（跳过行键与登记的结构性缺失列）。"""
+    empty: list[str] = []
+    for column in frame.columns:
+        if column in ("trade_date", "ts_code"):
+            continue
+        if column.startswith(_STRUCTURAL_EMPTY_PREFIXES):
+            continue
+        if frame[column].notna().sum() == 0:
+            empty.append(column)
+    return sorted(empty)
+
+
+def _sensitive_raw_fingerprint(root: Path) -> str:
+    """补录敏感 raw 的内容指纹（目录 + 文件名 + 大小）。
+
+    用 size 而非 mtime：每日例行的原样重写不改变指纹，避免数据未补录时
+    反复重建；一旦补录/修订改变文件内容，指纹即变化并触发一次重建。
+    """
+    import hashlib
+
+    parts: list[str] = []
+    for area in _VALUE_BASE_REFRESH_SENSITIVE_AREAS:
+        directory = root / area
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob("*.parquet")):
+            try:
+                parts.append(f"{area}/{path.name}:{path.stat().st_size}")
+            except OSError:
+                continue
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def _cached_value_base_needs_refresh(root: Path, destination: Path) -> tuple[bool, list[str]]:
+    """缓存是否因"全空列 + 上游 raw 内容已变化"而需要重建。
+
+    Returns:
+        (是否需要重建, 触发判断的全空列名)；读取失败按"不需要重建"处理
+        （宁可复用缓存，也不因读取异常阻断纸面链路）。
+    """
+    try:
+        cached = pd.read_parquet(destination)
+    except (OSError, ValueError) as exc:
+        logger.warning(f"A2.0 基础截面缓存全空列检查失败，沿用缓存 {destination.name}: {exc}")
+        return False, []
+
+    empty_columns = _all_empty_value_columns(cached)
+    if not empty_columns:
+        return False, []
+
+    recorded = str((cached.attrs or {}).get(_REFRESH_FINGERPRINT_ATTR, ""))
+    current = _sensitive_raw_fingerprint(root)
+    if recorded and recorded == current:
+        # 上游 raw 内容自上次构建以来未变化 ⇒ 数据尚未补录，沿用缓存。
+        return False, empty_columns
+    return True, empty_columns
+
+
 def build_value_base(data_root: str | Path, day: str) -> Path:
     """捕获原特征构建器的推理行，在账户、训练及通用 cs_infer 之外落盘。"""
     import json
@@ -680,8 +757,22 @@ def build_value_base(data_root: str | Path, day: str) -> Path:
             "rzye_chg_20" not in schema.names
             or attrs.get("margin_observations") == "21_from_clean_market"
         ):
-            return destination
-        if "margin_observations" not in attrs:
+            # 缓存里有整列全空的值列时，只有上游 raw 确实更新过才重建：
+            # 数据源尚未补录时反复重建纯属浪费（单日构建为分钟级）；
+            # 一旦数据补录，下一次调用即自动取到真实值（"第一时间恢复"）。
+            needs_refresh, empty_columns = _cached_value_base_needs_refresh(root, destination)
+            if needs_refresh:
+                logger.warning(
+                    f"A2.0 基础截面 {day} 存在全空列 {empty_columns} 且上游 raw 已更新，重新构建"
+                )
+            else:
+                if empty_columns:
+                    logger.debug(
+                        f"A2.0 基础截面 {day} 存在全空列 {empty_columns}，"
+                        "上游 raw 未更新，沿用缓存"
+                    )
+                return destination
+        elif "margin_observations" not in attrs:
             existing = pd.read_parquet(destination)
             _complete_sparse_margin(root, day, existing)
             return _save_value_base(existing, destination)
@@ -733,4 +824,6 @@ def build_value_base(data_root: str | Path, day: str) -> Path:
     if len(captured) != 1:
         raise ValueError(f"A2.0 未取得 {day} 的完整基础截面")
     _complete_sparse_margin(root, day, captured[0])
+    # 记录本次依赖的 raw 内容指纹：数据补录（文件大小变化）后缓存自动失效重建。
+    captured[0].attrs[_REFRESH_FINGERPRINT_ATTR] = _sensitive_raw_fingerprint(root)
     return _save_value_base(captured[0], destination)

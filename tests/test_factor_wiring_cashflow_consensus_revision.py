@@ -8,7 +8,11 @@ import pandas as pd
 import pytest
 
 from src.lazybull.data.loader import DataLoader
-from src.lazybull.data.tushare_client import FINA_INDICATOR_DEFAULT_FIELDS, TushareClient
+from src.lazybull.data.tushare_client import (
+    CASHFLOW_DEFAULT_FIELDS,
+    FINA_INDICATOR_DEFAULT_FIELDS,
+    TushareClient,
+)
 from src.lazybull.factors.cashflow_quality import build_cashflow_quality_lookup_by_date
 from src.lazybull.factors.fundamental import build_fundamental_lookup_by_date
 from src.lazybull.features.builder import FeatureBuilder
@@ -563,7 +567,9 @@ def test_try_download_cashflow_full_download_uses_quarter_partitions():
     assert result == "ok"
     assert captured["dataset_name"] == "cashflow"
     assert captured["api_name"] == "cashflow_vip"
-    assert captured["fields"] is None
+    # cashflow_vip 默认字段集不含 free_cashflow/net_profit，必须显式请求完整字段，
+    # 否则新写入分区的 fcf 整列为空（fcf_yield → zscore 全空，信号被拒绝）。
+    assert captured["fields"] == CASHFLOW_DEFAULT_FIELDS
     assert captured["partition_by_period"] is True
 
 

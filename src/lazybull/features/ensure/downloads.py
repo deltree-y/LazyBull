@@ -16,7 +16,7 @@ from ...data.financial_statement_versions import (
     CASHFLOW_VERSIONED_RAW_WATERMARK,
 )
 from ...data.report_rc import REPORT_RC_ROW_KEY_COLUMNS, query_report_rc_adaptive
-from ...data.tushare_client import FINA_INDICATOR_DEFAULT_FIELDS
+from ...data.tushare_client import CASHFLOW_DEFAULT_FIELDS, FINA_INDICATOR_DEFAULT_FIELDS
 from .bulk import _bulk_download_by_period, _bulk_download_stk_holdernumber, _query_with_pagination
 from .concat_utils import _concat_no_warning
 from .constants import (
@@ -149,7 +149,15 @@ def _refresh_one_cashflow_period(
     """
     try:
         existing = storage.load_raw_by_date("cashflow", period)
-        df = _query_with_pagination(client, "cashflow_vip", page_limit=6400, period=period)
+        # 必须显式传 fields：cashflow_vip 默认字段集不含 free_cashflow/net_profit，
+        # 缺省会让新写入分区的 fcf 整列为空（fcf_yield → zscore_fcf_yield 全空）。
+        df = _query_with_pagination(
+            client,
+            "cashflow_vip",
+            page_limit=6400,
+            fields=CASHFLOW_DEFAULT_FIELDS,
+            period=period,
+        )
         if df is None or len(df) == 0:
             # 已存在的历史分区不应被空响应视为成功，否则迁移水位会永久越过缺口。
             success = existing is None or len(existing) == 0
@@ -304,6 +312,7 @@ def _try_download_cashflow(
                     client,
                     "cashflow_vip",
                     page_limit=6400,
+                    fields=CASHFLOW_DEFAULT_FIELDS,
                     ann_date=d,
                 ),
                 partition_date_col="end_date",
@@ -325,7 +334,7 @@ def _try_download_cashflow(
         dataset_name="cashflow",
         api_name="cashflow_vip",
         dedup_cols=_CASHFLOW_VERSION_DEDUP_COLS,
-        fields=None,
+        fields=CASHFLOW_DEFAULT_FIELDS,
         partition_by_period=True,
     )
     return DataLoader(storage).load_cashflow(start_date=trade_date, end_date=trade_date)

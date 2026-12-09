@@ -96,14 +96,17 @@ CONFIG_SECTION_LAYOUT = [
     ),
     (
         "signal_penalty",
-        "信号层下行风险惩罚（A5；默认关）",
+        "信号层质量与下行风险惩罚（均默认关）",
         [
             "downside_penalty 为惩罚强度 λ（冻结网格 0 / 0.25 / 0.5；0 = 关闭且与基线逐位一致）。",
             "downside_penalty_column 为所用风险列（downside_vol_20 = 主臂；cvar_95_20 = 对照）。",
+            "allow_all_empty_features 为全空列放行开关：false = 整列全空即拒绝预测（默认）。",
+            "true = 降为警告并按缺失值参与预测，适合数据源临时滞后；数据补齐后自动恢复。",
         ],
         [
             "downside_penalty",
             "downside_penalty_column",
+            "allow_all_empty_features",
         ],
     ),
 ]
@@ -218,7 +221,10 @@ CONFIG_SECTION_RENDER_GROUPS = {
         ),
     ],
     "signal_penalty": [
-        ("始终生效（λ=0 时无行为变化）", ["downside_penalty", "downside_penalty_column"]),
+        (
+            "始终生效（λ=0 时无行为变化）",
+            ["downside_penalty", "downside_penalty_column", "allow_all_empty_features"],
+        ),
     ],
 }
 

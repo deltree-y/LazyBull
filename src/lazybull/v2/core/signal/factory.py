@@ -48,6 +48,8 @@ def create_signal(
         "downside_penalty_column": str(
             getattr(config, "downside_penalty_column", "downside_vol_20")
         ),
+        # 全空列放行：纸面可显式开启（数据源临时滞后时仍能预测）；默认关。
+        "allow_all_empty_features": bool(getattr(config, "allow_all_empty_features", False)),
     }
 
     signal_a = MLSignal(

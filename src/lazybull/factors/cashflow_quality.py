@@ -217,6 +217,14 @@ def _build_ttm_table(cashflow_raw: pd.DataFrame) -> pd.DataFrame:
     event_work["avail_date"] = event_work["_event_num"].astype(str)
 
     # 因子列映射（TTM 口径）
+    # 关键字段缺失/整列空会让 ocf、fcf 及下游 fcf_yield → zscore_fcf_yield 全空，
+    # 进而被信号层质量门拒绝预测。此处显式告警，避免"接口漏传 fields"被静默吞掉。
+    for _src_col in ("n_cashflow_act", "free_cashflow"):
+        if _src_col not in event_work.columns:
+            logger.warning(f"现金流量表缺少字段 {_src_col}，对应因子将整列为空（请检查下载字段）")
+        elif len(event_work) > 0 and event_work[_src_col].notna().sum() == 0:
+            logger.warning(f"现金流量表字段 {_src_col} 整列为空，对应因子将全空（请检查下载字段）")
+
     event_work["ocf"] = (
         event_work["n_cashflow_act"] if "n_cashflow_act" in event_work.columns else np.nan
     )

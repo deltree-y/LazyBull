@@ -171,6 +171,7 @@ from src.lazybull.v2.hosts.paper.instruction_projection import (
 )
 from src.lazybull.v2.hosts.paper.readiness_evidence import (
     append_quality_summary,
+    read_value_ranking_note,
     write_gap_record,
     write_readiness_evidence,
 )
@@ -1000,10 +1001,6 @@ class PaperHost(PaperHostRecoveryMixin):
             return OrderReason.REFILL if action == "buy" else OrderReason.CONDITION_SELL
         return OrderReason.REBALANCE if action == "buy" else OrderReason.CONDITION_SELL
 
-    # ------------------------------------------------------------------
-    # 幂等读产物路径（同日已驱动）
-    # ------------------------------------------------------------------
-
     def _read_driven_day(self, requested: str, corrected: str, run_kind: str) -> PaperDayResult:
         """幂等读产物（不重复执行）：指令投影重构 Order + 当日成交行自 trades 读回。"""
         state = self.store.load_engine_state()
@@ -1028,6 +1025,10 @@ class PaperHost(PaperHostRecoveryMixin):
         push_text = self._format_push_text(
             corrected, instructions_date, frame, "already_run", fills
         )
+        if getattr(self.signal, "model_asof", None):
+            note = read_value_ranking_note(self.store.runs_path, corrected)
+            if note:
+                push_text = f"{push_text}\n{note}"
         return PaperDayResult(
             requested_date=requested,
             corrected_date=corrected,
