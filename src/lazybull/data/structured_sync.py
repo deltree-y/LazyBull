@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -12,8 +13,9 @@ from loguru import logger
 
 from src.lazybull.data.sw_industry_pit import build_code_table, fetch_history_raw
 
-from .market_history import day_path
+from .market_history import align_adjusted_prices, day_path
 
+MACD_FAMILIES = ("daily", "adj_factor")
 MARKET = (
     "daily",
     "daily_basic",
@@ -38,6 +40,9 @@ EVENT_APIS = {
     "report_rc": "report_rc",
 }
 EMPTY_ALLOWED = {"suspend", "top_list", "moneyflow_hsgt"}
+UNIQUE_STOCK = {
+    "daily", "daily_basic", "moneyflow", "adj_factor", "stk_limit", "margin_detail", "cyq_perf"
+}
 
 
 def _schema_path(raw: Path, family: str) -> Path:
@@ -80,12 +85,44 @@ def append_versions(path: Path, frame: pd.DataFrame, schema: pa.Schema) -> int:
     return len(extra)
 
 
+def _validate_market_coverage(
+    root: Path, day: str, frames: dict[str, pd.DataFrame], macd_only: bool
+) -> None:
+    from .ensure import _daily_basic_confirms_daily
+
+    def partition(family: str, fields: list[str]) -> pd.DataFrame:
+        if family in frames:
+            return frames[family][fields]
+        return pd.read_parquet(day_path(root, f"raw/{family}", day), columns=fields)
+
+    prices = partition("daily", ["ts_code", "close"])
+    if "daily_basic" in frames and not _daily_basic_confirms_daily(prices, frames["daily_basic"]):
+        raise ValueError(f"A2.0 {day} 日线与每日指标的完整证券域不符")
+    factors = partition("adj_factor", ["ts_code", "adj_factor"])
+    if macd_only:
+        aligned = align_adjusted_prices(prices, factors)
+        valid = np.isfinite(aligned.close_adj)
+        if not valid.any():
+            raise ValueError(f"A2.0 {day} 行情与复权因子没有可用的复权收盘价")
+        if not valid.all():
+            missing = aligned.index[~valid]
+            logger.warning(
+                "{} 历史 MACD 有 {}/{} 只报价证券缺有效复权价（示例 {}），按缺失观测推进",
+                day, len(missing), len(prices), list(missing[:5]),
+            )
+        return
+    missing = pd.Index(prices.ts_code).difference(factors.ts_code)
+    if len(missing):
+        raise ValueError(f"A2.0 {day} 复权因子缺 {len(missing)} 只有交易的证券：{list(missing[:5])}")
+
+
 def sync_market(
     root: Path, client: Any, day: str, families: tuple[str, ...] = MARKET
 ) -> dict[str, int]:
-    from .ensure import _daily_basic_confirms_daily
-
+    """分页补齐原始日表；单独回补 MACD 两族时按训练口径保留个股源缺失。"""
     counts = {}
+    frames = {}
+    pending = {}
     for family in families:
         path = day_path(root, f"raw/{family}", day)
         confirmed_empty = path.parent / "confirmed_empty" / f"{day}.json"
@@ -100,38 +137,25 @@ def sync_market(
             frame = client._query_with_pagination(
                 api, fields=schema.names, page_limit=3000, trade_date=day
             )
-        if not frame.trade_date.eq(day).all() or frame.empty and family not in EMPTY_ALLOWED:
-            raise ValueError(f"A2.0 {family} {day} 的交易日或行数不符")
-        if (
-            family
-            in {
-                "daily",
-                "daily_basic",
-                "moneyflow",
-                "adj_factor",
-                "stk_limit",
-                "margin_detail",
-                "cyq_perf",
-            }
-            and not frame.ts_code.is_unique
+            pending[family] = (path, schema, frame)
+        if not frame.trade_date.eq(day).fillna(False).all() or (
+            frame.empty and family not in EMPTY_ALLOWED
         ):
+            raise ValueError(f"A2.0 {family} {day} 的交易日或行数不符")
+        if family in UNIQUE_STOCK and (frame.ts_code.isna().any() or not frame.ts_code.is_unique):
             raise ValueError(f"A2.0 {family} {day} 的证券主键冲突")
-        if not path.exists():
-            if frame.empty and family == "moneyflow_hsgt":
-                confirmed_empty.parent.mkdir(parents=True, exist_ok=True)
-                confirmed_empty.write_text(f'{{"trade_date":"{day}","rows":0}}', encoding="utf-8")
-            else:
-                save_table(path, frame, schema)
+        if family in {"daily", "daily_basic", "adj_factor"}:
+            frames[family] = frame
         counts[family] = len(frame)
-    prices = pd.read_parquet(day_path(root, "raw/daily", day), columns=["ts_code"])
-    if "daily_basic" in families:
-        basic = pd.read_parquet(day_path(root, "raw/daily_basic", day), columns=["ts_code"])
-        if not _daily_basic_confirms_daily(prices, basic):
-            raise ValueError(f"A2.0 {day} 日线与每日指标的完整证券域不符")
-    daily = set(prices.ts_code)
-    adj = set(pd.read_parquet(day_path(root, "raw/adj_factor", day), columns=["ts_code"]).ts_code)
-    if not daily <= adj:
-        raise ValueError(f"A2.0 {day} 复权因子缺 {len(daily-adj)} 只有交易的证券")
+    _validate_market_coverage(root, day, frames, set(families) == set(MACD_FAMILIES))
+    # 旧前缀按分区是否存在判定下次补数；先校验两侧，再发布已通过的原件。
+    for family, (path, schema, frame) in pending.items():
+        if family == "moneyflow_hsgt" and frame.empty:
+            confirmed_empty = path.parent / "confirmed_empty" / f"{day}.json"
+            confirmed_empty.parent.mkdir(parents=True, exist_ok=True)
+            confirmed_empty.write_text(f'{{"trade_date":"{day}","rows":0}}', encoding="utf-8")
+        else:
+            save_table(path, frame, schema)
     return counts
 
 

@@ -8,7 +8,7 @@ import pytest
 from src.lazybull.data.structured_sync import append_versions, sync_event
 from src.lazybull.data.tushare_client import TushareClient
 from src.lazybull.data import ensure, structured_sync
-from src.lazybull.data.market_history import day_path
+from src.lazybull.data.market_history import MarketSources, day_path
 
 
 def test_append_preserves_original_rows_and_accepts_first_reported_value(tmp_path):
@@ -76,6 +76,115 @@ def test_first_day_repairs_warmup_sessions_and_full_macd_prefix(tmp_path, monkey
         (d, structured_sync.MARKET) for d in dates[-3:]
     ]
     assert cleaned == dates[-3:] and not (root / "paper").exists()
+
+
+@pytest.fixture
+def sparse_adjustments(tmp_path):
+    """取自 2005-01-05 的两张 raw 日表；只在临时根复建有无复权观测的证券。"""
+    day = "20050105"
+    prices = pd.DataFrame(
+        {"ts_code": ["600403.SH", "600018.SH"], "trade_date": day, "close": [9.65, 15.14]}
+    )
+    factors = pd.DataFrame(
+        {"ts_code": ["600403.SH", "000554.SZ"], "trade_date": day, "adj_factor": [1.8, 3.537]}
+    )
+    for area, frame in (("daily", prices), ("adj_factor", factors)):
+        path = day_path(tmp_path, f"raw/{area}", day)
+        path.parent.mkdir(parents=True)
+        frame.to_parquet(path, index=False)
+    return day, factors
+
+
+def test_paper_sync_preserves_sparse_training_prices(tmp_path, sparse_adjustments):
+    day, factors = sparse_adjustments
+    path = day_path(tmp_path, "raw/adj_factor", day)
+    before = path.read_bytes()
+    counts = structured_sync.sync_market(tmp_path, object(), day, families=("daily", "adj_factor"))
+    assert counts == {"daily": 2, "adj_factor": len(factors)}
+    assert path.read_bytes() == before
+    prices, _ = MarketSources(tmp_path, [day]).prices(day)
+    assert prices.index.tolist() == ["600403.SH", "600018.SH"]
+    assert prices.at["600403.SH", "close_adj"] == pytest.approx(9.65 * 1.8)
+    assert prices.at["600018.SH", "close"] == 15.14
+    assert pd.isna(prices.at["600018.SH", "adj_factor"])
+    assert pd.isna(prices.at["600018.SH", "close_adj"])
+    prior_day = "20050104"
+    previous = pd.DataFrame(
+        {"ts_code": ["600403.SH", "600018.SH"], "trade_date": prior_day, "close": [9.46, 15.02]}
+    )
+    previous.to_parquet(day_path(tmp_path, "raw/daily", prior_day), index=False)
+    factors.assign(trade_date=prior_day).to_parquet(
+        day_path(tmp_path, "raw/adj_factor", prior_day), index=False
+    )
+    hist = MarketSources(tmp_path, [prior_day, day]).macd(day)
+    closes = pd.Series([9.46, 9.65]) * 1.8
+    diff = closes.ewm(span=12, adjust=False).mean() - closes.ewm(span=26, adjust=False).mean()
+    expected = 2 * (diff - diff.ewm(span=9, adjust=False).mean())
+    assert hist.at["600403.SH"] == pytest.approx(expected.iat[-1])
+    assert pd.isna(hist.at["600018.SH"])
+
+
+@pytest.mark.parametrize("invalid", ["empty", "other_day", "duplicate", "no_match", "no_price"])
+def test_paper_sync_rejects_invalid_factor_partition(tmp_path, sparse_adjustments, invalid):
+    day, factors = sparse_adjustments
+    cases = {
+        "empty": factors.iloc[:0],
+        "other_day": factors.assign(trade_date="20050104"),
+        "duplicate": pd.concat([factors, factors.iloc[:1]], ignore_index=True),
+        "no_match": factors.loc[factors.ts_code.eq("000554.SZ")],
+        "no_price": factors.assign(adj_factor=[float("nan"), 3.537]),
+    }
+    cases[invalid].to_parquet(day_path(tmp_path, "raw/adj_factor", day), index=False)
+    with pytest.raises(ValueError, match=day):
+        structured_sync.sync_market(tmp_path, object(), day, families=("daily", "adj_factor"))
+
+
+def test_full_paper_market_keeps_quoted_security_coverage_check(tmp_path, sparse_adjustments):
+    day, _ = sparse_adjustments
+    stock_keys = pd.read_parquet(
+        day_path(tmp_path, "raw/daily", day), columns=["ts_code", "trade_date"]
+    )
+    for family in set(structured_sync.MARKET) - {"daily", "adj_factor"}:
+        path = day_path(tmp_path, f"raw/{family}", day)
+        path.parent.mkdir(parents=True)
+        stock_keys.to_parquet(path, index=False)
+    with pytest.raises(ValueError, match=day):
+        structured_sync.sync_market(tmp_path, object(), day)
+
+
+def test_rejected_download_leaves_missing_day_retryable(tmp_path, sparse_adjustments):
+    day, factors = sparse_adjustments
+    sources = {}
+    paths = {}
+    for family in ("daily", "adj_factor"):
+        path = day_path(tmp_path, f"raw/{family}", day)
+        sources[family] = pd.read_parquet(path)
+        paths[family] = path
+        # 只留下提供 schema 的邻日分区；两张当日原件都须重新抓取。
+        sources[family].assign(trade_date="20050104").to_parquet(
+            path.with_name("2005-01-04.parquet"), index=False
+        )
+        path.unlink()
+    sources["adj_factor"] = factors.loc[factors.ts_code.eq("000554.SZ")]
+    fetches = []
+
+    def query(api, *, offset, trade_date, fields, limit):
+        assert trade_date == day and fields.split(",") == list(sources[api])
+        fetches.append((api, offset))
+        return sources[api].iloc[offset : offset + 1].copy()
+
+    client = TushareClient.__new__(TushareClient)
+    client.query = query
+    with pytest.raises(ValueError, match=day):
+        structured_sync.sync_market(tmp_path, client, day, families=("daily", "adj_factor"))
+    assert not paths["adj_factor"].exists() and not paths["daily"].exists()
+    fetches.clear()
+    sources["adj_factor"] = factors
+    structured_sync.sync_market(tmp_path, client, day, families=("daily", "adj_factor"))
+    for family, path in paths.items():
+        assert [offset for api, offset in fetches if api == family] == [0, 1, 2]
+        pd.testing.assert_frame_equal(pd.read_parquet(path), sources[family])
+    structured_sync.sync_market(tmp_path, object(), day, families=("daily", "adj_factor"))
 
 
 def test_old_undated_restatement_keeps_first_actual_observation_date(tmp_path):

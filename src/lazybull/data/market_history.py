@@ -20,6 +20,15 @@ def day_path(root: Path, area: str, day: str) -> Path:
     return root / area / f"{day[:4]}-{day[4:6]}-{day[6:]}.parquet"
 
 
+def align_adjusted_prices(prices: pd.DataFrame, factors: pd.DataFrame) -> pd.DataFrame:
+    """以报价证券为行域连接两张原始日表；无对应因子的证券保留空复权价。"""
+    quoted = prices.set_index("ts_code")
+    factor = factors.set_index("ts_code").adj_factor.reindex(quoted.index).astype("float64")
+    quoted["adj_factor"] = factor
+    quoted["close_adj"] = quoted["close"].astype("float64") * factor
+    return quoted
+
+
 def market_calendar(root: Path) -> list[str]:
     frame = pd.read_parquet(
         root / "raw/trade_cal.parquet", columns=["exchange", "cal_date", "is_open"]
@@ -62,13 +71,9 @@ class MarketSources:
         return frame
 
     def prices(self, day: str, detail: list[str] | None = None) -> tuple[pd.DataFrame, str]:
-        prices = self.day("raw/daily", day, ["close", *(detail or [])]).set_index("ts_code")
-        factors = self.day("raw/adj_factor", day, ["adj_factor"], optional=True).set_index(
-            "ts_code"
-        )
-        prices["adj_factor"] = factors.adj_factor.reindex(prices.index).astype("float64")
-        prices["close_adj"] = prices["close"].astype("float64") * prices["adj_factor"]
-        return prices, self._fingerprint(day, self.pins)
+        prices = self.day("raw/daily", day, ["close", *(detail or [])])
+        factors = self.day("raw/adj_factor", day, ["adj_factor"], optional=True)
+        return align_adjusted_prices(prices, factors), self._fingerprint(day, self.pins)
 
     def _fingerprint(self, day: str, pins: dict[Path, str]) -> str:
         daily, adj = (

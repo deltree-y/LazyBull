@@ -539,11 +539,11 @@ def _ensure_basic_clean_data(storage: Storage, cleaner: DataCleaner) -> None:
 def _ensure_value_history(
     storage: Storage, client: TushareClient, calendar: list[str], day: str
 ) -> tuple[dict[str, int], dict[str, int]]:
-    from .structured_sync import history_gaps, sync_listings, sync_market
+    from .structured_sync import MACD_FAMILIES, history_gaps, sync_listings, sync_market
 
     older, recent = history_gaps(storage.root_path, calendar, day)
     for stamp in older:
-        sync_market(storage.root_path, client, stamp, families=("daily", "adj_factor"))
+        sync_market(storage.root_path, client, stamp, families=MACD_FAMILIES)
     loader, cleaner = DataLoader(storage), DataCleaner()
     for stamp in [*recent, day]:
         market = sync_market(storage.root_path, client, stamp)
