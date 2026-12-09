@@ -88,7 +88,8 @@ def test_load_v2_account_state_avoids_legacy_runner(tmp_path: Path) -> None:
     assert account.positions["A"].buy_pnl_price == 12.0
 
 
-def test_format_v2_positions_uses_clean_close(tmp_path: Path) -> None:
+def test_format_v2_positions_uses_clean_close(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(entrypoints, "get_shenwan_level", lambda: "l2")
     data_root = tmp_path / "data"
     store = PaperStateStore(root_path=str(data_root / "paper"))
     store._atomic_write_json(
@@ -108,13 +109,14 @@ def test_format_v2_positions_uses_clean_close(tmp_path: Path) -> None:
     )
     text = entrypoints.format_v2_positions("20261030", store=store)
     assert "总资产: 1,200.00" in text
-    for column in ("代码", "股数", "现价", "涨跌幅", "涨跌额", "市值", "权重"):
+    for column in ("代码", "名称", "行业", "股数", "现价", "涨跌幅", "涨跌额", "市值", "权重"):
         assert column in text
     # 现价 11.00、昨收 10.00 ⇒ 涨跌幅 +10.00%、涨跌额 +1.00
     assert "11.00" in text and "+10.00%" in text and "+1.00" in text
 
 
-def test_format_v2_positions_table_is_aligned(tmp_path: Path) -> None:
+def test_format_v2_positions_table_is_aligned(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(entrypoints, "get_shenwan_level", lambda: "l2")
     data_root = tmp_path / "data"
     store = PaperStateStore(root_path=str(data_root / "paper"))
     store._atomic_write_json(
@@ -129,6 +131,9 @@ def test_format_v2_positions_table_is_aligned(tmp_path: Path) -> None:
                 "601005.SH": {
                     "shares": 86900, "buy_price": 1.2, "buy_cost": 5.0, "buy_date": "20261001"
                 },
+                "000001.SZ": {
+                    "shares": 100, "buy_price": 10.0, "buy_cost": 5.0, "buy_date": "20261001"
+                },
             },
         },
     )
@@ -141,17 +146,78 @@ def test_format_v2_positions_table_is_aligned(tmp_path: Path) -> None:
             "pre_close": [4.49, 1.16],
         }
     ).to_parquet(day_dir / "2026-10-30.parquet")
+    pd.DataFrame(
+        {"ts_code": ["000597.SZ", "601005.SH"], "name": ["铜陵有色", "八一钢铁"]}
+    ).to_parquet(data_root / "clean" / "stock_basic.parquet")
+    (data_root / "raw").mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "ts_code": ["000597.SZ", "601005.SH"],
+            "sw_l2": ["工业金属", "普钢"],
+        }
+    ).to_parquet(data_root / "raw" / "shenwan_industry.parquet")
     lines = entrypoints.format_v2_positions("20261030", store=store).splitlines()
     header_index = next(index for index, line in enumerate(lines) if line.startswith("代码"))
     assert lines[header_index + 1] == "-" * display_width(lines[header_index])
+    assert "行业(申万二级)" in lines[header_index]
+    assert "八一钢铁" in lines[header_index + 2] and "普钢" in lines[header_index + 2]
+    assert "铜陵有色" in lines[header_index + 3] and "工业金属" in lines[header_index + 3]
     data_lines = [line for line in lines if line[:6].isdigit()]
-    assert len(data_lines) == 2
+    assert len(data_lines) == 3
     assert len({display_width(line) for line in data_lines}) == 1
-    assert "-0.22%" in data_lines[0] and "-0.01" in data_lines[0]
-    assert "+0.86%" in data_lines[1] and "+0.01" in data_lines[1]
+    # 涨跌幅降序：+0.86% > -0.22% > 无昨收（排最后）
+    assert data_lines[0].startswith("601005.SH") and "+0.86%" in data_lines[0]
+    assert data_lines[1].startswith("000597.SZ") and "-0.22%" in data_lines[1]
+    assert data_lines[2].startswith("000001.SZ") and "-0.01" not in data_lines[2]
+    # 名称/行业缺失（无 clean/stock_basic 行、无当日行情）降级为 -
+    assert "-" in data_lines[2].split()
 
 
-def test_a20_positions_uses_published_marks_even_when_suspended(tmp_path: Path) -> None:
+def test_positions_industry_prefers_pit_range(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(entrypoints, "get_shenwan_level", lambda: "l2")
+    data_root = tmp_path / "data"
+    store = PaperStateStore(root_path=str(data_root / "paper"))
+    store._atomic_write_json(
+        store.state_path / "account.json",
+        {
+            "cash": 100.0,
+            "last_update": "20261030",
+            "positions": {
+                "002075.SZ": {
+                    "shares": 100, "buy_price": 3.0, "buy_cost": 5.0, "buy_date": "20261001"
+                }
+            },
+        },
+    )
+    day_dir = data_root / "clean" / "daily"
+    day_dir.mkdir(parents=True)
+    pd.DataFrame(
+        {"ts_code": ["002075.SZ"], "close": [3.4], "pre_close": [3.35]}
+    ).to_parquet(day_dir / "2026-10-30.parquet")
+    pd.DataFrame({"ts_code": ["002075.SZ"], "name": ["沙钢股份"]}).to_parquet(
+        data_root / "clean" / "stock_basic.parquet"
+    )
+    (data_root / "raw").mkdir(parents=True, exist_ok=True)
+    # 快照表不含该股，PIT 区间覆盖 ⇒ 行业应取 PIT 中文名
+    pd.DataFrame({"ts_code": ["000001.SZ"], "sw_l2": ["银行"]}).to_parquet(
+        data_root / "raw" / "shenwan_industry.parquet"
+    )
+    pd.DataFrame(
+        {
+            "ts_code": ["002075.SZ", "002075.SZ"],
+            "in_date": ["20200101", "20260101"],
+            "out_date": [None, None],
+            "l2_name": ["普钢", "特钢Ⅱ"],
+        }
+    ).to_parquet(data_root / "clean" / "sw_industry_pit.parquet")
+    text = entrypoints.format_v2_positions("20261030", store=store)
+    assert "沙钢股份" in text and "特钢Ⅱ" in text
+
+
+def test_a20_positions_uses_published_marks_even_when_suspended(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(entrypoints, "get_shenwan_level", lambda: "l2")
     store = PaperStateStore(root_path=str(tmp_path / "paper"))
     day = "20261029"
     (store.root_path / "config.yaml").write_text("extra:\n  value_sleeve_version: A2.0\n")
@@ -166,9 +232,9 @@ def test_a20_positions_uses_published_marks_even_when_suspended(tmp_path: Path) 
     assert "总资产: 1,800.00" in text
     row = next(line for line in text.splitlines() if line.startswith("000001.SZ"))
     cells = row.split()
-    assert cells[2] == "13.00"
+    assert cells[4] == "13.00"
     # 当日 clean/daily 缺失 ⇒ 涨跌幅/涨跌额降级为 "-"，不兜底推算
-    assert cells[3] == "-" and cells[4] == "-"
+    assert cells[5] == "-" and cells[6] == "-"
 
 
 def test_legacy_guard_allows_pre_v2_state(tmp_path: Path) -> None:

@@ -14,6 +14,7 @@ import pandas as pd
 import yaml
 from loguru import logger
 
+from src.lazybull.common.config import get_shenwan_level
 from src.lazybull.paper.models import AccountState, Position
 from src.lazybull.data.ensure import ensure_value_day
 from src.lazybull.v2.core.accounting.engine_state import loads_blob
@@ -212,6 +213,76 @@ def _load_day_marks(
     return prices, pre_closes
 
 
+_SHENWAN_LEVEL_LABELS = {"l1": "申万一级", "l2": "申万二级", "l3": "申万三级"}
+
+
+def _load_stock_names(data_root: Path) -> Dict[str, str]:
+    """股票中文名映射（clean/stock_basic）；缺失时降级为空表，展示列填 ``-``。"""
+    path = data_root / "clean" / "stock_basic.parquet"
+    if not path.is_file():
+        logger.warning(f"v2 持仓展示缺少股票基础信息，名称列降级为 -: {path}")
+        return {}
+    frame = pd.read_parquet(path, columns=["ts_code", "name"])
+    names: Dict[str, str] = {}
+    for record in frame.to_dict("records"):
+        name = record.get("name")
+        if isinstance(name, str) and name.strip():
+            names[str(record["ts_code"])] = name.strip()
+    return names
+
+
+def _collect_names(frame: pd.DataFrame, column: str) -> Dict[str, str]:
+    """两列帧 → {ts_code: 中文名}；空白值跳过（展示层统一降级为 ``-``）。"""
+    names: Dict[str, str] = {}
+    for record in frame[["ts_code", column]].to_dict("records"):
+        name = record.get(column)
+        if isinstance(name, str) and name.strip():
+            names[str(record["ts_code"])] = name.strip()
+    return names
+
+
+def _load_pit_industries(data_root: Path, day: str, level: str) -> Dict[str, str]:
+    """当日 PIT 行业区间（in_date ≤ T < out_date）→ 中文名；文件缺失返回空表。"""
+    path = data_root / "clean" / "sw_industry_pit.parquet"
+    column = f"{level}_name"
+    if not path.is_file():
+        return {}
+    frame = pd.read_parquet(path)
+    if column not in frame.columns or "in_date" not in frame.columns:
+        logger.warning(f"PIT 行业表缺少 {column}/in_date，跳过: {path}")
+        return {}
+    in_day = frame["in_date"].astype("string").str.replace("-", "", regex=False).str[:8]
+    visible = in_day.notna() & in_day.le(day)
+    if "out_date" in frame.columns:
+        out_day = frame["out_date"].astype("string").str.replace("-", "", regex=False).str[:8]
+        visible &= frame["out_date"].isna() | out_day.gt(day).fillna(False)
+    active = frame.loc[visible.fillna(False)].sort_values("in_date", kind="stable")
+    return _collect_names(active.drop_duplicates("ts_code", keep="last"), column)
+
+
+def _load_industries(data_root: Path, trade_date: str) -> tuple[Dict[str, str], str]:
+    """按模型行业口径（industry.shenwan_level）取申万中文名。
+
+    优先当日 PIT 行业区间（覆盖更全、与模型行业中性化同源），缺档回退生产快照
+    ``raw/shenwan_industry.parquet``；两处都缺的个股展示为 ``-``，不做兜底推算。
+    """
+    level = get_shenwan_level()
+    label = _SHENWAN_LEVEL_LABELS.get(level, "申万二级")
+    column = f"sw_{level}"
+    path = data_root / "raw" / "shenwan_industry.parquet"
+    industries: Dict[str, str] = {}
+    if not path.is_file():
+        logger.warning(f"v2 持仓展示缺少申万行业快照，行业列降级为 -: {path}")
+    else:
+        frame = pd.read_parquet(path)
+        if column not in frame.columns:
+            logger.warning(f"申万行业快照缺少 {column} 列，行业列降级为 -: {path}")
+        else:
+            industries = _collect_names(frame, column)
+    industries.update(_load_pit_industries(data_root, trade_date.replace("-", ""), level))
+    return industries, label
+
+
 def format_v2_positions(
     trade_date: str, *, store: PaperStateStore, data_root: Optional[Path] = None
 ) -> str:
@@ -235,12 +306,16 @@ def format_v2_positions(
     total = account.get_total_value(prices)
     if day == receipt.get("trade_date") and not same_value(total, receipt.get("nav")):
         raise PaperHostError(f"持仓总资产与当日发布金额不符 {day}")
+    industries, industry_label = _load_industries(root, day)
     return format_positions_overview(
         trade_date=trade_date,
         account=account,
         prices=prices,
         pre_closes=pre_closes,
         total_value=total,
+        stock_names=_load_stock_names(root),
+        industries=industries,
+        industry_label=industry_label,
     )
 
 
