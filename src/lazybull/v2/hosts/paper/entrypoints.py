@@ -187,30 +187,21 @@ def load_v2_account_state(store: PaperStateStore) -> AccountState:
     )
 
 
-def _load_day_marks(
-    data_root: Path, trade_date: str, *, required: bool = True
-) -> tuple[Dict[str, float], Dict[str, float]]:
-    """读取当日 clean/daily → (估值价, 昨收)；估值价优先 close，缺失回退 pre_close。"""
+def _load_mark_prices(data_root: Path, trade_date: str) -> Dict[str, float]:
+    """读取当日 clean/daily 估值价：优先 close，缺失回退 pre_close。"""
     day = trade_date.replace("-", "")
     path = data_root / "clean" / "daily" / f"{day[:4]}-{day[4:6]}-{day[6:]}.parquet"
     if not path.is_file():
-        if required:
-            raise PaperHostError(f"v2 持仓展示行情缺失: {path}")
-        return {}, {}
+        raise PaperHostError(f"v2 持仓展示行情缺失: {path}")
     frame = pd.read_parquet(path, columns=["ts_code", "close", "pre_close"])
     prices: Dict[str, float] = {}
-    pre_closes: Dict[str, float] = {}
     for record in frame.to_dict("records"):
-        code = str(record["ts_code"])
-        close = pd.to_numeric(record.get("close"), errors="coerce")
-        pre_close = pd.to_numeric(record.get("pre_close"), errors="coerce")
-        if pd.notna(pre_close) and float(pre_close) > 0:
-            pre_closes[code] = float(pre_close)
-        for value in (close, pre_close):
+        for column in ("close", "pre_close"):
+            value = pd.to_numeric(record.get(column), errors="coerce")
             if pd.notna(value) and float(value) > 0:
-                prices[code] = float(value)
+                prices[str(record["ts_code"])] = float(value)
                 break
-    return prices, pre_closes
+    return prices
 
 
 _SHENWAN_LEVEL_LABELS = {"l1": "申万一级", "l2": "申万二级", "l3": "申万三级"}
@@ -299,10 +290,8 @@ def format_v2_positions(
     marks = receipt.get("mark_prices")
     if marks is not None and day == receipt.get("trade_date"):
         prices = marks
-        _, pre_closes = _load_day_marks(root, day, required=False)
     else:
-        day_prices, pre_closes = _load_day_marks(root, day)
-        prices = {**(marks or {}), **day_prices}
+        prices = {**(marks or {}), **_load_mark_prices(root, day)}
     total = account.get_total_value(prices)
     if day == receipt.get("trade_date") and not same_value(total, receipt.get("nav")):
         raise PaperHostError(f"持仓总资产与当日发布金额不符 {day}")
@@ -311,7 +300,6 @@ def format_v2_positions(
         trade_date=trade_date,
         account=account,
         prices=prices,
-        pre_closes=pre_closes,
         total_value=total,
         stock_names=_load_stock_names(root),
         industries=industries,

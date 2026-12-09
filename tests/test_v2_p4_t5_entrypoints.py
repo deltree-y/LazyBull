@@ -111,8 +111,8 @@ def test_format_v2_positions_uses_clean_close(tmp_path: Path, monkeypatch) -> No
     assert "总资产: 1,200.00" in text
     for column in ("代码", "名称", "行业", "股数", "现价", "涨跌幅", "涨跌额", "市值", "权重"):
         assert column in text
-    # 现价 11.00、昨收 10.00 ⇒ 涨跌幅 +10.00%、涨跌额 +1.00
-    assert "11.00" in text and "+10.00%" in text and "+1.00" in text
+    # 买入价 10.00、现价 11.00、100 股 ⇒ 持仓涨跌幅 +10.00%、持仓涨跌额 +100.00 元
+    assert "11.00" in text and "+10.00%" in text and "+100.00" in text
 
 
 def test_format_v2_positions_table_is_aligned(tmp_path: Path, monkeypatch) -> None:
@@ -160,16 +160,19 @@ def test_format_v2_positions_table_is_aligned(tmp_path: Path, monkeypatch) -> No
     header_index = next(index for index, line in enumerate(lines) if line.startswith("代码"))
     assert lines[header_index + 1] == "-" * display_width(lines[header_index])
     assert "行业(申万二级)" in lines[header_index]
-    assert "八一钢铁" in lines[header_index + 2] and "普钢" in lines[header_index + 2]
-    assert "铜陵有色" in lines[header_index + 3] and "工业金属" in lines[header_index + 3]
+    assert "铜陵有色" in lines[header_index + 2] and "工业金属" in lines[header_index + 2]
+    assert "八一钢铁" in lines[header_index + 3] and "普钢" in lines[header_index + 3]
     data_lines = [line for line in lines if line[:6].isdigit()]
     assert len(data_lines) == 3
     assert len({display_width(line) for line in data_lines}) == 1
-    # 涨跌幅降序：+0.86% > -0.22% > 无昨收（排最后）
-    assert data_lines[0].startswith("601005.SH") and "+0.86%" in data_lines[0]
-    assert data_lines[1].startswith("000597.SZ") and "-0.22%" in data_lines[1]
-    assert data_lines[2].startswith("000001.SZ") and "-0.01" not in data_lines[2]
-    # 名称/行业缺失（无 clean/stock_basic 行、无当日行情）降级为 -
+    # 持仓涨跌幅降序（买入价→统计日）：+1.82% > -2.50% > 无现价（排最后）
+    # 涨跌额为持仓浮动盈亏：10200×0.08=816.00；86900×(−0.03)=−2,607.00
+    assert data_lines[0].startswith("000597.SZ") and "+1.82%" in data_lines[0]
+    assert data_lines[0].split()[6] == "+816.00"
+    assert data_lines[1].startswith("601005.SH") and "-2.50%" in data_lines[1]
+    assert data_lines[1].split()[6] == "-2,607.00"
+    assert data_lines[2].startswith("000001.SZ")
+    # 名称/行业缺失（无 clean/stock_basic 行）与无现价（无持仓收益）降级为 -
     assert "-" in data_lines[2].split()
 
 
@@ -233,8 +236,8 @@ def test_a20_positions_uses_published_marks_even_when_suspended(
     row = next(line for line in text.splitlines() if line.startswith("000001.SZ"))
     cells = row.split()
     assert cells[4] == "13.00"
-    # 当日 clean/daily 缺失 ⇒ 涨跌幅/涨跌额降级为 "-"，不兜底推算
-    assert cells[5] == "-" and cells[6] == "-"
+    # 涨跌幅/涨跌额按买入价至打价计算（不依赖当日 clean/daily）：10.00→13.00、100 股
+    assert cells[5] == "+30.00%" and cells[6] == "+300.00"
 
 
 def test_legacy_guard_allows_pre_v2_state(tmp_path: Path) -> None:
