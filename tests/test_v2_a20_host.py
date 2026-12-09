@@ -60,7 +60,7 @@ def account(tmp_path, monkeypatch):
         "paper_trade": {"initial_capital": 1_000_000},
     }
     (root / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
-    monkeypatch.setattr(factory.MLSignal, "from_published", lambda path: FakeModel())
+    monkeypatch.setattr(factory.MLSignal, "from_published", lambda path, **kw: FakeModel())
     monkeypatch.setattr(daily_assembly, "require_market_close", lambda day, now: None)
     monkeypatch.setattr(entrypoints, "ensure_value_day", lambda root, day: None)
     monkeypatch.setattr(factory, "get_data_root", lambda: str(data))
@@ -193,7 +193,7 @@ def test_account_continuity_keeps_previous_model_board(account, monkeypatch):
     config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
     config["extra"]["a20_model_asof"] = first
     (root / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
-    monkeypatch.setattr(factory.MLSignal, "from_published", lambda path: model)
+    monkeypatch.setattr(factory.MLSignal, "from_published", lambda path, **kw: model)
     host = factory.create_paper_host(store=store, data_root=str(data))
     previous = host._previous_board(second)[first]
     assert list(previous.ts_code) == [

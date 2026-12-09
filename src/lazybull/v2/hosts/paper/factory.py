@@ -559,9 +559,15 @@ def create_paper_host(
         )
     if flat.get("value_sleeve_version") == "A2.0":
         flat = prepare_a20_config(flat)
+        # TradingConfig 必须先于信号构造：A2.0 走 `from_published`，它不读配置，
+        # 全空列放行等信号层开关只能显式透传（否则配置项永远停在默认关）。
+        trading_config = to_trading_config(flat)
         asof = flat["a20_model_asof"]
         registry = Path(get_stock_selection_models_root(data_root)) / "a20" / asof
-        signal = MLSignal.from_published(registry)
+        signal = MLSignal.from_published(
+            registry,
+            allow_all_empty_features=trading_config.allow_all_empty_features,
+        )
         if signal.model_asof != asof:
             raise PaperHostError(f"A2.0 配置截止日 {asof} 与实际模型 {signal.model_asof} 不符")
         model_resolution = {
@@ -570,7 +576,6 @@ def create_paper_host(
         }
         signal_args = dict(signal=signal, feature_columns=signal.feature_columns)
         cost_model = CostModel(0.0001954, 5.0, 0.0005, 0.0005)
-        trading_config = to_trading_config(flat)
     else:
         trading_config = to_trading_config(flat)
         model_resolution, signal_args = _prepare_registered_signal(

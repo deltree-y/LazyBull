@@ -7,7 +7,8 @@ All notable changes to this project will be documented in this file.
 - `paper_trade.py adjust reset-t0` 在 v2 下恢复为「清空账户、恢复初始状态」语义（与 legacy 一致）：删除权威快照 `engine_state.bin` 与全部派生产物（`state/`、`trades/`、`nav/`、`runs/`、`pending_buys/`、`pending_sells/`、`instructions/`），保留 `config.yaml` 与写锁文件，使下一次 `run --trade-date <day>` 的日期成为新的 T0 起点。此前 v2 实现只清未执行的信号/延迟队列、保留权威日期，导致重置后仍被「逐日推进」约束锁在旧起点。远端只读模式拒绝执行。
 - 重建后账户从 `initial_capital` 现金与空持仓开始，`get_authority_last_date()` 回到 `None`，因此不再受「逐日推进」约束。
 - 钉钉机器人 `reset-t0` 同步为同一实现（v2 下清空账户恢复初始状态），回复与帮助文案不再声称「账户保持不变」。
-- 补四组回归：重建保留配置与写锁、权威日期解除、远端拒绝、CLI 分流。
+- 修复 A2.0 发布式信号不读取全空列放行开关的问题：`create_paper_host` 的 A2.0 分支走 `MLSignal.from_published(registry)`，此前完全不接收 `TradingConfig`，导致 `signal_penalty.allow_all_empty_features` 虽被正确解析却永远停在默认 `False`。`from_published` 新增同名可选参数，由装配处按 `TradingConfig` 显式透传。
+- 补四组回归：重建保留配置与写锁、权威日期解除、远端拒绝、CLI 分流；另补 A2.0 配置经 `prepare_a20_config` 保留该键、`from_published` 透传参数两项。
 
 ## [0.211.84] - 2026-12-09
 

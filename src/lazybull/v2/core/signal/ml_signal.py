@@ -206,11 +206,25 @@ class MLSignal(Signal):
             )
 
     @classmethod
-    def from_published(cls, registry: Path) -> "MLSignal":
-        """由已核对的发布件创建信号，登记实际模型截止日与权重摘要。"""
+    def from_published(
+        cls, registry: Path, *, allow_all_empty_features: bool = False
+    ) -> "MLSignal":
+        """由已核对的发布件创建信号，登记实际模型截止日与权重摘要。
+
+        Args:
+            registry: 发布件目录。
+            allow_all_empty_features: 全空列放行开关，透传给信号构造。A2.0 纸面
+                同样需要该能力（配置项 ``signal_penalty.allow_all_empty_features``）；
+                缺省 False = 保持硬拒语义。
+        """
         record = verify_model_manifest(registry)
         version = record["version"]
-        signal = cls(model_version=version, models_dir=str(registry), verbose=False)
+        signal = cls(
+            model_version=version,
+            models_dir=str(registry),
+            verbose=False,
+            allow_all_empty_features=allow_all_empty_features,
+        )
         signal._load_model()
         signal.model_asof = record["asof"]
         signal.model_sha256 = record["files"][f"v{version}_model.joblib"]

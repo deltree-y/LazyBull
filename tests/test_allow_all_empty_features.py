@@ -56,6 +56,49 @@ def test_factory_propagates_flag():
     assert default.allow_all_empty_features is False
 
 
+def test_a20_config_flat_keeps_flag_through_prepare():
+    """A2.0 配置经 prepare_a20_config 合并后仍保留该键，并可映射进 TradingConfig。"""
+    from src.lazybull.v2.hosts.paper.config_adapter import prepare_a20_config
+
+    flat = {
+        "value_sleeve_version": "A2.0",
+        "a20_model_asof": "20261031",
+        "engine": "v2",
+        "allow_all_empty_features": True,
+    }
+    prepared = prepare_a20_config(flat)
+
+    assert prepared["allow_all_empty_features"] is True
+    assert TradingConfig.from_dict(prepared).allow_all_empty_features is True
+
+
+def test_from_published_propagates_flag(monkeypatch, tmp_path: Path):
+    """A2.0 发布式信号：from_published 必须接收并透传全空列放行开关。
+
+    回归背景：A2.0 不走 create_signal，若 from_published 不收该参数，
+    配置项 signal_penalty.allow_all_empty_features 永远停在默认 False。
+    """
+    from src.lazybull.v2.core.signal import ml_signal as module
+
+    monkeypatch.setattr(
+        module,
+        "verify_model_manifest",
+        lambda registry: {
+            "version": 4,
+            "asof": "20261030",
+            "files": {"v4_model.joblib": "sha"},
+        },
+    )
+    monkeypatch.setattr(MLSignal, "_load_model", lambda self: None)
+    monkeypatch.setattr(MLSignal, "_seed_members", lambda self: {})
+
+    enabled = MLSignal.from_published(tmp_path, allow_all_empty_features=True)
+    assert enabled.allow_all_empty_features is True
+
+    default = MLSignal.from_published(tmp_path)
+    assert default.allow_all_empty_features is False
+
+
 def test_all_empty_value_columns_skips_structural_prefix():
     """结构性天然全空的 north_* 列不参与触发判断。"""
     frame = pd.DataFrame(
