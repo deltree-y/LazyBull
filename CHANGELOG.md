@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.211.84] - 2026-12-09
+
+- 修复 v2 纸面 `adjust reset-t0` 与 `adjust` 系命令把「操作日期」写进 `account.json` 投影 `last_update` 的问题。`reset-t0` 传入的是当天（如 20261209），而权威 `portfolio_values` 可能停在更早的业务日（如 20261102）；写成更晚日期会让下一次 `check_consistency` 判定「投影晚于权威（冲突形态）」并 fail-fast，使日跑永久无法推进。现在投影日期统一取权威「最后处理日」（空权威时留空，与 `repair_projections` 同口径），并补三组回归断言。
+
 ## [0.211.83] - 2026-12-09
 
 - 修复纸面自动补齐现金流数据时未显式请求完整字段的问题。TuShare `cashflow_vip` 默认字段集不含 `free_cashflow` / `net_profit`，ensure 的增量、修订刷新与季度批量三条路径缺省会写出这两列整列为空的分区，进而使 `fcf_yield` → `zscore_fcf_yield` 全空，被信号层质量门拒绝预测。三条路径统一改按 `CASHFLOW_DEFAULT_FIELDS` 请求，并补三组回归断言。

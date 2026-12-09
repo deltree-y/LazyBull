@@ -50,7 +50,12 @@ def _commit_state(
     if host is None:
         host = create_paper_host(store=store, data_root=data_root)
     host._ensure_generation_complete(str(generation["trade_date"]))
-    account = build_account_projection(state.current_capital, state.positions, trade_date)
+    # 投影日期必须取权威「最后处理日」，不能用操作日期（trade_date）：
+    # reset-t0 传入的是当天（如 20261209），而权威 portfolio_values 可能停在更早的
+    # 业务日（如 20261102）；写成更晚日期会让下一次 check_consistency 判定
+    # "投影晚于权威（冲突形态）" 并 fail-fast，使日跑永久无法推进。
+    authority_date = store.get_authority_last_date() or ""
+    account = build_account_projection(state.current_capital, state.positions, authority_date)
     store._atomic_write_json(store.state_path / "account.json", account)
     return account
 
