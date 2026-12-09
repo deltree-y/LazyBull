@@ -55,11 +55,7 @@ from src.lazybull.v2.hosts.paper.entrypoints import (
     resolve_entry_engine,
     run_v2_day,
 )
-from src.lazybull.v2.hosts.paper.state_service import (
-    adjust_v2_account,
-    reset_v2_account,
-    reset_v2_t0,
-)
+from src.lazybull.v2.hosts.paper.state_service import adjust_v2_account, reset_v2_account
 from src.lazybull.v2.hosts.paper.state_store import PaperStateStore
 
 # 匹配告警信息中的关键字符串，设置为 ignore
@@ -884,20 +880,12 @@ def get_realtime_portfolio_summary() -> Optional[Dict]:
 
 
 def run_reset_t0(args):
-    """重置 T0：默认只清未执行的信号/延迟队列；--restart-account 时重建空白账户。"""
+    """重置纸面账户：清空全部交易数据，恢复为初始账户（与 legacy 语义一致）。"""
     if _is_v2(args):
-        if getattr(args, "restart_account", False):
-            result = reset_v2_account(PaperStateStore())
-            logger.info(
-                f"v2 账户已重建为空白（清理 {result['count']} 项产物）；"
-                "下一次 run 的 --trade-date 即新的 T0 起点"
-            )
-            return
-        day = pd.Timestamp.today().strftime("%Y%m%d")
-        reset_v2_t0(PaperStateStore(), trade_date=day)
+        result = reset_v2_account(PaperStateStore())
         logger.info(
-            "v2 最近 T0 与延迟队列已重置，账户现金/持仓保持不变；"
-            "如需重选 T0 起点请加 --restart-account"
+            f"v2 账户已重置为初始状态（清理 {result['count']} 项产物，config.yaml 保留）；"
+            "下一次 run 的 --trade-date 即新的 T0 起点"
         )
         return
     _guard_legacy(args)
@@ -1009,17 +997,9 @@ def main():
     add_shares_parser.add_argument("--price", type=float, required=True, help="加仓价格")
 
     # adjust reset-t0
-    reset_t0_parser = adjust_subparsers.add_parser(
-        "reset-t0", help="重置最新T0日并清空所有延迟交易订单（允许重新执行T0）"
-    )
-    reset_t0_parser.add_argument(
-        "--restart-account",
-        dest="restart_account",
-        action="store_true",
-        help=(
-            "同时清空账户权威历史（最终快照/成交/净值/运行记录/延迟队列），"
-            "使下一次 run 的 --trade-date 成为新的 T0 起点（config.yaml 保留）"
-        ),
+    adjust_subparsers.add_parser(
+        "reset-t0",
+        help="重置纸面账户：清空全部交易数据并恢复为初始账户（允许重新选择 T0 起点）",
     )
 
     # adjust cash

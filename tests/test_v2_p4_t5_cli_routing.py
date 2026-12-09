@@ -77,25 +77,16 @@ def test_adjust_cash_v2_uses_authoritative_service(monkeypatch) -> None:
     assert called[0]["values"] == {"set": 123.0}
 
 
-def test_reset_t0_v2_preserves_account(monkeypatch) -> None:
+def test_reset_t0_v2_rebuilds_account(monkeypatch) -> None:
+    """reset-t0 在 v2 下即重建空白账户（与 legacy 语义一致），不保留权威日期。"""
     called = []
-    monkeypatch.setattr(paper_trade, "reset_v2_t0", lambda store, **kwargs: called.append(kwargs))
+    monkeypatch.setattr(
+        paper_trade,
+        "reset_v2_account",
+        lambda store: called.append("rebuild") or {"count": 3},
+    )
+
     paper_trade.run_reset_t0(SimpleNamespace(engine_mode="v2"))
-    assert len(called) == 1
-    assert "trade_date" in called[0]
-
-
-def test_reset_t0_v2_restart_account_uses_rebuild(monkeypatch) -> None:
-    """--restart-account：走账户重建，不再只清队列。"""
-    called = []
-    monkeypatch.setattr(
-        paper_trade, "reset_v2_account", lambda store: called.append("rebuild") or {"count": 0}
-    )
-    monkeypatch.setattr(
-        paper_trade, "reset_v2_t0", lambda store, **kwargs: called.append("queue_only")
-    )
-
-    paper_trade.run_reset_t0(SimpleNamespace(engine_mode="v2", restart_account=True))
 
     assert called == ["rebuild"]
 

@@ -4,9 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [0.211.85] - 2026-12-09
 
-- `paper_trade.py adjust reset-t0` 新增 `--restart-account`：清空账户权威快照 `engine_state.bin` 与全部派生产物（`state/` 快照与投影、`trades/`、`nav/`、`runs/`、`pending_buys/`、`pending_sells/`、`instructions/`），保留 `config.yaml` 与写锁文件，使下一次 `run --trade-date <day>` 的日期成为新的 T0 起点。默认行为（只清未执行的信号/延迟队列）不变，日志会提示如何重选起点。远端只读模式拒绝执行。
+- `paper_trade.py adjust reset-t0` 在 v2 下恢复为「清空账户、恢复初始状态」语义（与 legacy 一致）：删除权威快照 `engine_state.bin` 与全部派生产物（`state/`、`trades/`、`nav/`、`runs/`、`pending_buys/`、`pending_sells/`、`instructions/`），保留 `config.yaml` 与写锁文件，使下一次 `run --trade-date <day>` 的日期成为新的 T0 起点。此前 v2 实现只清未执行的信号/延迟队列、保留权威日期，导致重置后仍被「逐日推进」约束锁在旧起点。远端只读模式拒绝执行。
 - 重建后账户从 `initial_capital` 现金与空持仓开始，`get_authority_last_date()` 回到 `None`，因此不再受「逐日推进」约束。
-- 补四组回归：重建保留配置与写锁、权威日期解除、远端拒绝、CLI 参数分流。
+- 补四组回归：重建保留配置与写锁、权威日期解除、远端拒绝、CLI 分流。
 
 ## [0.211.84] - 2026-12-09
 
