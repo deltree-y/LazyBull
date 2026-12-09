@@ -40,7 +40,7 @@ from src.lazybull.v2.hosts.paper.entrypoints import (
     resolve_entry_engine,
     run_v2_day,
 )
-from src.lazybull.v2.hosts.paper.state_service import reset_v2_t0
+from src.lazybull.v2.hosts.paper.state_service import reset_v2_account
 from src.lazybull.v2.hosts.paper.state_store import PaperStateStore
 
 # 凭证与 Webhook
@@ -467,7 +467,7 @@ class SimpleHandler(dts.AsyncChatbotHandler):
             "run [命令]\n"
             "  执行shell命令\n\n"
             "reset-t0\n"
-            "  重置交易数据恢复新账户\n\n"
+            "  重置纸面账户：清空全部交易数据恢复初始状态（允许重新选择 T0 起点）\n\n"
             "reboot\n"
             "  重启系统"
         )
@@ -490,13 +490,19 @@ class SimpleHandler(dts.AsyncChatbotHandler):
 
     def handle_reset_t0(self, _args, incoming):
         """重置纸面交易，清空所有交易数据恢复为新账户
+
         用法: reset-t0
+        v2 下与 `paper_trade.py adjust reset-t0` 同一实现：删除权威快照与全部派生产物，
+        保留 config.yaml，使下一次 trade <日期> 的日期成为新的 T0 起点。
         """
         try:
             if resolve_entry_engine() == "v2":
-                day = pd.Timestamp.today().strftime("%Y%m%d")
-                reset_v2_t0(PaperStateStore(), trade_date=day)
-                self._safe_reply("v2 最近 T0 与延迟队列已重置，账户保持不变", incoming)
+                result = reset_v2_account(PaperStateStore())
+                self._safe_reply(
+                    f"v2 账户已恢复初始状态（清理 {result['count']} 项产物，config.yaml 保留）；"
+                    "下一次 trade <日期> 的日期即新的 T0 起点",
+                    incoming,
+                )
             else:
                 assert_legacy_rollback_allowed(PaperStateStore())
                 ps = PaperStorage()
