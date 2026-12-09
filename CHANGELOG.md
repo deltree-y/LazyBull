@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.211.85] - 2026-12-09
+
+- `paper_trade.py adjust reset-t0` 新增 `--restart-account`：清空账户权威快照 `engine_state.bin` 与全部派生产物（`state/` 快照与投影、`trades/`、`nav/`、`runs/`、`pending_buys/`、`pending_sells/`、`instructions/`），保留 `config.yaml` 与写锁文件，使下一次 `run --trade-date <day>` 的日期成为新的 T0 起点。默认行为（只清未执行的信号/延迟队列）不变，日志会提示如何重选起点。远端只读模式拒绝执行。
+- 重建后账户从 `initial_capital` 现金与空持仓开始，`get_authority_last_date()` 回到 `None`，因此不再受「逐日推进」约束。
+- 补四组回归：重建保留配置与写锁、权威日期解除、远端拒绝、CLI 参数分流。
+
 ## [0.211.84] - 2026-12-09
 
 - 修复 v2 纸面 `adjust reset-t0` 与 `adjust` 系命令把「操作日期」写进 `account.json` 投影 `last_update` 的问题。`reset-t0` 传入的是当天（如 20261209），而权威 `portfolio_values` 可能停在更早的业务日（如 20261102）；写成更晚日期会让下一次 `check_consistency` 判定「投影晚于权威（冲突形态）」并 fail-fast，使日跑永久无法推进。现在投影日期统一取权威「最后处理日」（空权威时留空，与 `repair_projections` 同口径），并补三组回归断言。

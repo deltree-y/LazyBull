@@ -85,6 +85,21 @@ def test_reset_t0_v2_preserves_account(monkeypatch) -> None:
     assert "trade_date" in called[0]
 
 
+def test_reset_t0_v2_restart_account_uses_rebuild(monkeypatch) -> None:
+    """--restart-account：走账户重建，不再只清队列。"""
+    called = []
+    monkeypatch.setattr(
+        paper_trade, "reset_v2_account", lambda store: called.append("rebuild") or {"count": 0}
+    )
+    monkeypatch.setattr(
+        paper_trade, "reset_v2_t0", lambda store, **kwargs: called.append("queue_only")
+    )
+
+    paper_trade.run_reset_t0(SimpleNamespace(engine_mode="v2", restart_account=True))
+
+    assert called == ["rebuild"]
+
+
 def test_bot_execute_trade_v2_uses_paper_host(monkeypatch) -> None:
     result = SimpleNamespace(push_text="v2完成", corrected_date="20261030")
     monkeypatch.setattr(bot_service, "resolve_entry_engine", lambda: "v2")

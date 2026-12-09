@@ -83,3 +83,38 @@ def test_commit_state_rejects_missing_generation(monkeypatch, tmp_path):
 
     with pytest.raises(PaperHostError):
         state_service._commit_state(store, {}, state, trade_date="20261209", data_root=None)
+
+
+def test_reset_v2_account_clears_state_but_keeps_config(tmp_path):
+    """重建账户：清空权威与全部派生，保留 config.yaml，并解除逐日推进约束。"""
+    from src.lazybull.v2.hosts.paper.state_store import PaperStateStore
+
+    store = PaperStateStore(str(tmp_path / "acct"))
+    root = store.root_path
+    (root / "config.yaml").write_text("top_n: 20\n", encoding="utf-8")
+    (store.state_path / "engine_state.bin").write_bytes(b"blob")
+    (store.state_path / "account.json").write_text("{}", encoding="utf-8")
+    (store.trades_path / "trades.parquet").write_bytes(b"x")
+    (store.runs_path / "t1_20261102.json").write_text("{}", encoding="utf-8")
+    (store.instructions_path / "instr_20261103.json").write_text("{}", encoding="utf-8")
+
+    result = state_service.reset_v2_account(store)
+
+    assert result["count"] == 5
+    assert (root / "config.yaml").is_file()
+    assert not (store.state_path / "engine_state.bin").exists()
+    assert not (store.state_path / "account.json").exists()
+    assert not (store.trades_path / "trades.parquet").exists()
+    assert not (store.runs_path / "t1_20261102.json").exists()
+    assert not (store.instructions_path / "instr_20261103.json").exists()
+    # 权威快照已删 ⇒ 下一次 run 的 --trade-date 即新的 T0 起点
+    assert store.get_authority_last_date() is None
+
+
+def test_reset_v2_account_refuses_remote(tmp_path):
+    """远端只读模式拒绝重建（避免误删 NAS 上的生产账户）。"""
+    store = _StoreStub(tmp_path, "20261102")
+    store._is_remote = True
+
+    with pytest.raises(PaperHostError):
+        state_service.reset_v2_account(store)

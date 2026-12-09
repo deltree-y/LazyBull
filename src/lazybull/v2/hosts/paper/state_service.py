@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from src.lazybull.v2.core.accounting.engine_state import (
     dumps_blob,
@@ -20,6 +21,7 @@ from src.lazybull.v2.hosts.paper.state_store import (
     PaperStateStore,
     build_account_projection,
 )
+from src.lazybull.v2.hosts.paper.write_lock import WRITE_LOCK_FILENAME
 
 
 def _load_state(store: PaperStateStore):  # noqa: ANN202
@@ -92,3 +94,48 @@ def reset_v2_t0(
         if state.pending_order_manager is not None:
             state.pending_order_manager["pending_orders"] = {}
         return _commit_state(store, blob, state, trade_date=trade_date, data_root=data_root)
+
+
+def _remove_account_entry(entry: Path, label: str, removed: List[str]) -> None:
+    """删除单个账户产物（目录递归），并登记相对标签。"""
+    if entry.is_dir():
+        shutil.rmtree(entry)
+        removed.append(f"{label}/{entry.name}/")
+    else:
+        entry.unlink()
+        removed.append(f"{label}/{entry.name}")
+
+
+def reset_v2_account(store: PaperStateStore) -> Dict[str, Any]:
+    """清空账户全部状态，恢复为空白账户：下一次 run 的 ``--trade-date`` 即新的 T0 起点。
+
+    与 :func:`reset_v2_t0` 的区别：后者只清未执行的信号/延迟订单队列，**保留权威
+    ``portfolio_values`` 与历史**，因此仍受「逐日推进」约束；本函数删除权威快照
+    ``engine_state.bin`` 与全部派生产物，使 ``get_authority_last_date()`` 回到
+    ``None``，从而可以任意选一个业务日作为新的起点重新开始。
+
+    保留：``config.yaml``、写锁文件 ``.write.lock``、以及账户目录之外的一切
+    （``raw/`` / ``models/`` / ``features/`` 均不动）。远端只读模式拒绝执行。
+
+    Returns:
+        ``{"removed": [相对标签...], "count": N}``（供日志与审计登记）。
+    """
+    if store._is_remote:
+        raise PaperHostError("远端只读模式不支持重建账户")
+    removed: List[str] = []
+    with store.write_lock():
+        for entry in sorted(store.state_path.iterdir()):
+            if entry.name == WRITE_LOCK_FILENAME:
+                continue  # 本线程正持有，删除会让后续 release 失败
+            _remove_account_entry(entry, "state", removed)
+        for label, path in (
+            ("trades", store.trades_path),
+            ("nav", store.nav_path),
+            ("runs", store.runs_path),
+            ("pending_buys", store.pending_buys_path),
+            ("pending_sells", store.pending_sells_path),
+            ("instructions", store.instructions_path),
+        ):
+            for entry in sorted(path.iterdir()):
+                _remove_account_entry(entry, label, removed)
+    return {"removed": removed, "count": len(removed)}
