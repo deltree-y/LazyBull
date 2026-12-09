@@ -396,6 +396,8 @@ WF 终端日志只显示 INFO 及以上级别，每条日志显示时间和正�
 
 相同代码、数据和参数下，使用原批次号可续跑 WF。修复代码后重跑时，请用 `-BatchId` 指定新批次号，发布模型时选用该批次下的 `deploy/registry`。
 
+钉钉发送 `model` 可核对 Bot 当前账户路径、执行引擎和模型。容器使用 A2.0 时，将 Bot 服务的 `LAZYBULL_PAPER_ROOT` 设为容器内独立账户的绝对路径，例如 `/app/data/paper_a20`。Compose 服务在已有 `environment` 中添加该变量后，用 `docker compose up -d <Bot服务名>` 应用配置，再发 `model` 核对。
+
 **纸面交易特点：**
 - T0/T1 分离工作流（T0 收盘后生成信号，T1 执行调仓）
 - 完整的持久化（账户状态、交易记录、净值曲线）

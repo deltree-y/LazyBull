@@ -207,14 +207,14 @@ def get_data_path(name: str, default: Optional[str] = None) -> str:
 
 
 def get_paper_root(default: Optional[str] = None) -> str:
-    """CLI、钉钉与本地 LCD 共用的账户目录，可按进程选择独立账户。"""
+    """CLI、钉钉与本地 LCD 共用的账户目录，相对路径统一以项目根为准。"""
+    from .. import PROJECT_ROOT
+
+    config = get_config()
     fallback = default or str(Path(get_data_root()) / "paper")
     override = os.getenv("LAZYBULL_PAPER_ROOT", "").strip()
-    if override:
-        from .. import PROJECT_ROOT
-
-        return str((PROJECT_ROOT / override).resolve())
-    return str(get_config().get("data.paper", fallback))
+    selected = override or config.get("data.paper", fallback)
+    return str((PROJECT_ROOT / selected).resolve())
 
 
 def get_paper_remote() -> Optional[str]:

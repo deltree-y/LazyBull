@@ -27,6 +27,22 @@ def test_config_init():
     assert config is not None
 
 
+def test_paper_root_has_same_selection_from_any_working_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.lazybull.PROJECT_ROOT", tmp_path)
+    settings = {"data.root": "market", "data.paper": "accounts/configured"}
+    monkeypatch.setattr(config_module, "get_config", lambda: settings)
+    other = tmp_path / "service"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    monkeypatch.delenv("LAZYBULL_PAPER_ROOT", raising=False)
+    assert Path(get_paper_root()) == tmp_path / "accounts/configured"
+    monkeypatch.setenv("LAZYBULL_PAPER_ROOT", "market/paper_a20")
+    assert Path(get_paper_root()) == tmp_path / "market/paper_a20"
+    monkeypatch.delenv("LAZYBULL_PAPER_ROOT")
+    settings.pop("data.paper")
+    assert Path(get_paper_root()) == tmp_path / "market/paper"
+
+
 def test_respi_cache_namespaces_follow_selected_paper_account(tmp_path, monkeypatch):
     monkeypatch.setenv("LAZYBULL_RESPI_LOCAL_DIR", str(tmp_path))
     monkeypatch.setenv("LAZYBULL_PAPER_REMOTE", "//fixture/share/paper")

@@ -428,13 +428,21 @@ class SimpleHandler(dts.AsyncChatbotHandler):
         """查看当前使用的模型信息
         用法: model
         """
+        context = "尚未解析纸面账户"
         try:
-            text = format_v2_model_info() if resolve_entry_engine() == "v2" else format_model_info()
-            logging.info(f"模型信息查询成功，文本长度 {len(text)}")
-            self._safe_reply_markdown("模型信息", text, incoming)
+            paper_root = Path(get_paper_root()).resolve()
+            context = f"纸面账户 {paper_root}"
+            engine = resolve_entry_engine(paper_root)
+            context += f"\n\n执行引擎 {engine}"
+            if engine == "v2":
+                text = format_v2_model_info(paper_root=paper_root)
+            else:
+                text = format_model_info()
+            logging.info("模型信息查询成功，账户 %s，引擎 %s", paper_root, engine)
+            self._safe_reply_markdown("模型信息", f"{context}\n\n{text}", incoming)
         except Exception as e:
             logging.error(f"查询模型信息异常: {traceback.format_exc()}")
-            self._safe_reply(f"查询模型信息失败: {e}", incoming)
+            self._safe_reply(f"{context}\n\n查询模型信息失败: {e}", incoming)
 
     def handle_help(self, args, incoming):
         """显示帮助信息"""
@@ -563,7 +571,7 @@ def main():
     # ChatbotMessage.TOPIC 就是 "/v1.0/im/bot/messages/get"
     client.register_callback_handler(dts.ChatbotMessage.TOPIC, SimpleHandler())
     _notify_startup()
-    print(f"纸面账户 {Path(get_paper_root()).resolve()}，等待消息...")
+    print(f"纸面账户 {Path(get_paper_root()).resolve()}，等待消息...", flush=True)
     client.start_forever()
 
 

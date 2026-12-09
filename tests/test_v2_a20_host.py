@@ -1,12 +1,16 @@
 """独立 A2.0 账户用合成日截面经 Bot 交易入口生成指令及成交。"""
 
 import json
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 import yaml
 
 from scripts import bot_service
+from src.lazybull.common import config as project_config
+from src.lazybull.v2.common.model_registry import ModelRegistry, write_model_manifest
+from src.lazybull.v2.common.model_schema import VALUE_FEATURE_CANDIDATES
 from src.lazybull.v2.core.accounting.engine_state import loads_blob
 from src.lazybull.v2.hosts.paper import daily_assembly, entrypoints, factory
 from src.lazybull.v2.hosts.paper.config_adapter import (
@@ -15,7 +19,14 @@ from src.lazybull.v2.hosts.paper.config_adapter import (
     resolve_engine,
 )
 from src.lazybull.v2.hosts.paper.state_store import PaperStateStore
-from tests.test_v2_p4_t2_factory import _CALENDAR_STRS, _CODES, _write_storage
+from tests.test_v2_a20_model import Member
+from tests.test_v2_p4_t2_factory import (
+    _CALENDAR_STRS,
+    _CODES,
+    _flat_config,
+    _register_mock_model,
+    _write_storage,
+)
 
 
 class FakeModel(factory.MLSignal):
@@ -80,6 +91,57 @@ def _data_faces(data, verbose):
 
     store = Storage(root_path=str(data))
     return store, DataLoader(storage=store, verbose=verbose)
+
+
+@pytest.mark.parametrize("old_engine", ["legacy", "v2"])
+def test_dingtalk_model_resolves_actual_account_after_publication(tmp_path, monkeypatch, old_engine):
+    data = tmp_path / "market"
+    _write_storage(data)
+    settings = {"data.root": str(data)}
+    monkeypatch.setattr(project_config, "get_config", lambda: settings)
+    monkeypatch.delenv("LAZYBULL_PAPER_ROOT", raising=False)
+    old_account = data / "paper"
+    old_account.mkdir()
+    _register_mock_model(data / "models/stock_selection", train_end_date="20241231")
+    old_config = _flat_config(engine=old_engine)
+    (old_account / "config.yaml").write_text(yaml.safe_dump(old_config), encoding="utf8")
+    source = tmp_path / "deploy" / "registry"
+    version = ModelRegistry(str(source)).register_model(
+        model=SimpleNamespace(models=[Member(seed) for seed in (42, 61, 82)]),
+        model_type="ensemble",
+        train_start_date="20200102",
+        train_end_date="20261031",
+        feature_columns=list(VALUE_FEATURE_CANDIDATES),
+        label_column="neu_y_ret_20",
+        n_samples=100,
+        train_params={"shared_input": {"clock": "maintenance", "asof": "20261031"}},
+    )
+    manifest = write_model_manifest(source, version, "20261031")
+    weights = f"v{version}_model.joblib"
+    digest = json.loads(manifest.read_text(encoding="utf8"))["files"][weights]
+    target, selected_config = entrypoints.publish_value_model(source, data)
+    monkeypatch.setattr("src.lazybull.PROJECT_ROOT", tmp_path)
+    monkeypatch.chdir(source)
+    replies, failures = [], []
+    handler = bot_service.SimpleHandler()
+    monkeypatch.setattr(
+        handler, "_safe_reply_markdown", lambda title, text, incoming: replies.append(text)
+    )
+    monkeypatch.setattr(handler, "_safe_reply", lambda text, incoming: failures.append(text))
+    callback = SimpleNamespace(data={"msgtype": "text", "text": {"content": "model"}})
+
+    handler.process(callback)
+    assert all(s in replies[-1] for s in (str(old_account), old_engine, "20241231"))
+    monkeypatch.setenv("LAZYBULL_PAPER_ROOT", "market/paper_a20")
+    handler.process(callback)
+    assert len(replies) == 2 and not failures
+    assert all(
+        s in replies[-1] for s in (str(selected_config.parent), "v2", "A2.0", "20261031", digest)
+    )
+    (target / weights).write_bytes(b"damaged")
+    handler.process(callback)
+    assert len(replies) == 2 and len(failures) == 1
+    assert str(selected_config.parent) in failures[0] and "摘要" in failures[0]
 
 
 def test_bot_uses_a20_and_executes_next_day(account):

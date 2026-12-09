@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.211.80] - 2026-12-09
+
+- 钉钉 `model` 回复显示处理消息的 Bot 实际使用的纸面账户路径和引擎。Bot 启动时立即输出账户路径，容器日志可直接核对。
+- 统一纸面账户的相对路径解析。配置 `data.paper` 或环境变量 `LAZYBULL_PAPER_ROOT` 时，Bot 与 CLI 都以项目根目录为基准。
+
 ## [0.211.79] - 2026-12-09
 
 - v2 价值袖 WF 终端日志只输出 INFO 及以上级别，每条仅显示时间和正文。
