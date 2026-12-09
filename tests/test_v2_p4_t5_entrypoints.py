@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.lazybull.common.print_table import display_width  # noqa: E402
 from src.lazybull.paper import PaperStorage  # noqa: E402
 from src.lazybull.v2.core.accounting.engine_state import dumps_blob  # noqa: E402
 from src.lazybull.v2.hosts.paper import entrypoints  # noqa: E402
@@ -107,7 +108,47 @@ def test_format_v2_positions_uses_clean_close(tmp_path: Path) -> None:
     )
     text = entrypoints.format_v2_positions("20261030", store=store)
     assert "总资产: 1,200.00" in text
-    assert "现价11.00" in text
+    for column in ("代码", "股数", "现价", "涨跌幅", "涨跌额", "市值", "权重"):
+        assert column in text
+    # 现价 11.00、昨收 10.00 ⇒ 涨跌幅 +10.00%、涨跌额 +1.00
+    assert "11.00" in text and "+10.00%" in text and "+1.00" in text
+
+
+def test_format_v2_positions_table_is_aligned(tmp_path: Path) -> None:
+    data_root = tmp_path / "data"
+    store = PaperStateStore(root_path=str(data_root / "paper"))
+    store._atomic_write_json(
+        store.state_path / "account.json",
+        {
+            "cash": 100.0,
+            "last_update": "20261030",
+            "positions": {
+                "000597.SZ": {
+                    "shares": 10200, "buy_price": 4.4, "buy_cost": 5.0, "buy_date": "20261001"
+                },
+                "601005.SH": {
+                    "shares": 86900, "buy_price": 1.2, "buy_cost": 5.0, "buy_date": "20261001"
+                },
+            },
+        },
+    )
+    day_dir = data_root / "clean" / "daily"
+    day_dir.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "ts_code": ["000597.SZ", "601005.SH"],
+            "close": [4.48, 1.17],
+            "pre_close": [4.49, 1.16],
+        }
+    ).to_parquet(day_dir / "2026-10-30.parquet")
+    lines = entrypoints.format_v2_positions("20261030", store=store).splitlines()
+    header_index = next(index for index, line in enumerate(lines) if line.startswith("代码"))
+    assert lines[header_index + 1] == "-" * display_width(lines[header_index])
+    data_lines = [line for line in lines if line[:6].isdigit()]
+    assert len(data_lines) == 2
+    assert len({display_width(line) for line in data_lines}) == 1
+    assert "-0.22%" in data_lines[0] and "-0.01" in data_lines[0]
+    assert "+0.86%" in data_lines[1] and "+0.01" in data_lines[1]
 
 
 def test_a20_positions_uses_published_marks_even_when_suspended(tmp_path: Path) -> None:
@@ -122,7 +163,12 @@ def test_a20_positions_uses_published_marks_even_when_suspended(tmp_path: Path) 
         "engine": "v2", "run_kind": "t1", "value_sleeve_version": "A2.0", "trade_date": day,
         "a20_model_asof": "20251231", "nav": 1800.0, "mark_prices": {"000001.SZ": 13.0}})
     text = entrypoints.format_v2_positions(day, store=store)
-    assert "总资产: 1,800.00" in text and "现价13.00" in text
+    assert "总资产: 1,800.00" in text
+    row = next(line for line in text.splitlines() if line.startswith("000001.SZ"))
+    cells = row.split()
+    assert cells[2] == "13.00"
+    # 当日 clean/daily 缺失 ⇒ 涨跌幅/涨跌额降级为 "-"，不兜底推算
+    assert cells[3] == "-" and cells[4] == "-"
 
 
 def test_legacy_guard_allows_pre_v2_state(tmp_path: Path) -> None:

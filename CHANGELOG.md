@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.211.89] - 2026-12-09
+
+- v2 纸面「持仓概览」由逐行文本改为按显示宽度对齐的等宽表格：代码 / 股数 / 现价 / 涨跌幅 / 涨跌额 / 市值 / 权重；无持仓时显式输出「当前无持仓」。
+- 新增每只股票的 `涨跌幅`（现价相对昨收）与 `涨跌额`（价格变动金额）；估值价口径不变（`close` 优先、缺失回退 `pre_close`），发布打价路径只额外读取 `pre_close` 用于展示。
+- 拿不到昨收时（如仅用发布打价且当日 `clean/daily` 分区缺失）两列降级为 `-`，不做任何兜底推算；价格本身仍按原口径回退买入价展示。
+- 渲染实现收敛到新文件 `v2/hosts/paper/positions_display.py`（纯展示层，只读持仓与行情）；`entrypoints.format_v2_positions` 保持原签名，终端与钉钉推送共用同一实现。
+
 ## [0.211.88] - 2026-12-09
 
 - 恢复 v2 纸面 `run --trade-date next`：v2 切换后该写法会把字面量 `next` 直接传给宿主，`TradeDate.from_str` 校验失败或在「逐日推进」守卫处报错（`batch_paper_trade.ps1` 的「首日指定日期、后续 trade-date=next」因此失效）。

@@ -28,6 +28,7 @@ from src.lazybull.v2.hosts.paper.config_adapter import (
 from src.lazybull.v2.hosts.paper.factory import create_paper_host, format_host_model_info
 from src.lazybull.v2.hosts.paper.host import PaperDayResult
 from src.lazybull.v2.hosts.paper.nav_valuation import published_sleeve_valuation, same_value
+from src.lazybull.v2.hosts.paper.positions_display import format_positions_overview
 from src.lazybull.v2.hosts.paper.state_store import GENERATION_INFO_KEY, PaperStateStore
 
 
@@ -185,20 +186,30 @@ def load_v2_account_state(store: PaperStateStore) -> AccountState:
     )
 
 
-def _load_mark_prices(data_root: Path, trade_date: str) -> Dict[str, float]:
+def _load_day_marks(
+    data_root: Path, trade_date: str, *, required: bool = True
+) -> tuple[Dict[str, float], Dict[str, float]]:
+    """读取当日 clean/daily → (估值价, 昨收)；估值价优先 close，缺失回退 pre_close。"""
     day = trade_date.replace("-", "")
     path = data_root / "clean" / "daily" / f"{day[:4]}-{day[4:6]}-{day[6:]}.parquet"
     if not path.is_file():
-        raise PaperHostError(f"v2 持仓展示行情缺失: {path}")
+        if required:
+            raise PaperHostError(f"v2 持仓展示行情缺失: {path}")
+        return {}, {}
     frame = pd.read_parquet(path, columns=["ts_code", "close", "pre_close"])
     prices: Dict[str, float] = {}
+    pre_closes: Dict[str, float] = {}
     for record in frame.to_dict("records"):
-        for column in ("close", "pre_close"):
-            value = pd.to_numeric(record.get(column), errors="coerce")
+        code = str(record["ts_code"])
+        close = pd.to_numeric(record.get("close"), errors="coerce")
+        pre_close = pd.to_numeric(record.get("pre_close"), errors="coerce")
+        if pd.notna(pre_close) and float(pre_close) > 0:
+            pre_closes[code] = float(pre_close)
+        for value in (close, pre_close):
             if pd.notna(value) and float(value) > 0:
-                prices[str(record["ts_code"])] = float(value)
+                prices[code] = float(value)
                 break
-    return prices
+    return prices, pre_closes
 
 
 def format_v2_positions(
@@ -217,23 +228,20 @@ def format_v2_positions(
     marks = receipt.get("mark_prices")
     if marks is not None and day == receipt.get("trade_date"):
         prices = marks
+        _, pre_closes = _load_day_marks(root, day, required=False)
     else:
-        prices = {**(marks or {}), **_load_mark_prices(root, day)}
+        day_prices, pre_closes = _load_day_marks(root, day)
+        prices = {**(marks or {}), **day_prices}
     total = account.get_total_value(prices)
     if day == receipt.get("trade_date") and not same_value(total, receipt.get("nav")):
         raise PaperHostError(f"持仓总资产与当日发布金额不符 {day}")
-    lines = [
-        f"持仓概览（{trade_date}，v2 只读）",
-        f"现金: {account.cash:,.2f}  总资产: {total:,.2f}  持仓数: {len(account.positions)}",
-    ]
-    for code, position in sorted(account.positions.items()):
-        price = prices.get(code, position.buy_price)
-        value = position.shares * price
-        weight = value / total if total > 0 else 0.0
-        lines.append(
-            f"{code}  {position.shares}股  现价{price:.2f}  市值{value:,.2f}  权重{weight:.2%}"
-        )
-    return "\n".join(lines)
+    return format_positions_overview(
+        trade_date=trade_date,
+        account=account,
+        prices=prices,
+        pre_closes=pre_closes,
+        total_value=total,
+    )
 
 
 def assert_legacy_rollback_allowed(store: PaperStateStore) -> None:
