@@ -230,6 +230,73 @@ def test_run_v2_day_passes_model_override_to_host(monkeypatch) -> None:
     assert captured["config_flat"]["model_version"] == 24022
 
 
+def test_run_v2_day_resolves_next_from_authority(monkeypatch) -> None:
+    """`trade-date next` 恢复 legacy 语义：权威最后处理日之后的下一交易日。"""
+    calls = []
+
+    class _Store:
+        def get_authority_last_date(self):  # noqa: ANN202
+            return "20261030"
+
+    class _Result:
+        driven = True
+
+    class _Host:
+        store = _Store()
+        _calendar_strs = ["20261029", "20261030", "20261102", "20261103"]
+
+        def __init__(self) -> None:
+            self.last_day_result = None
+
+        def _next_trade_date(self, day):  # noqa: ANN001, ANN202
+            return next((item for item in self._calendar_strs if item > day), None)
+
+        def run_t1(self, day):  # noqa: ANN001, ANN202
+            calls.append(day)
+            self.last_day_result = _Result()
+
+    monkeypatch.setattr(entrypoints, "create_paper_host", lambda **kwargs: _Host())
+    result = entrypoints.run_v2_day("next")
+    assert calls == ["20261102"] and result.driven is True
+
+
+def test_resolve_next_without_authority_uses_first_open_day_from_today() -> None:
+    """reset-t0 后无权威处理日：next 回退到给定今日起的最近开市日。"""
+
+    class _Store:
+        def get_authority_last_date(self):  # noqa: ANN202
+            return None
+
+    class _Host:
+        store = _Store()
+        _calendar_strs = ["20261208", "20261209", "20261210"]
+
+        def _next_trade_date(self, day):  # noqa: ANN001, ANN202
+            raise AssertionError("无权威时不应查询下一交易日")
+
+    assert entrypoints._resolve_next_requested_day(_Host(), today="20261209") == "20261209"
+
+
+def test_run_v2_day_next_requires_calendar_coverage(monkeypatch) -> None:
+    class _Store:
+        def get_authority_last_date(self):  # noqa: ANN202
+            return "20261231"
+
+    class _Host:
+        store = _Store()
+        _calendar_strs = ["20261230", "20261231"]
+
+        def _next_trade_date(self, day):  # noqa: ANN001, ANN202
+            return None
+
+        def run_t1(self, day):  # noqa: ANN001, ANN202
+            raise AssertionError("不应驱动")
+
+    monkeypatch.setattr(entrypoints, "create_paper_host", lambda **kwargs: _Host())
+    with pytest.raises(RuntimeError, match="无法解析"):
+        entrypoints.run_v2_day("next")
+
+
 def test_production_switch_requires_explicit_authorization(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="显式授权"):
         entrypoints.assert_production_switch_allowed(tmp_path, authorized=False)

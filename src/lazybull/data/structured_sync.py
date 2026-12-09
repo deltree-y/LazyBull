@@ -66,15 +66,39 @@ def save_table(path: Path, frame: pd.DataFrame, schema: pa.Schema) -> None:
         temp.unlink(missing_ok=True)
 
 
+def _typed_schema(schema: pa.Schema, frame: pd.DataFrame) -> pa.Schema:
+    """整列为空的原件会被落成 null 类型；由本批首个真实取值确定该列类型。
+
+    raw 原件里常见的空列（如 `suspend_timing` 多数交易日整列为空）写出的 Parquet
+    列类型是 null；若后续批次出现真实字符串/数值，直接按 null 类型 cast 会抛
+    `Unsupported cast from large_string to null`。这里只提升 schema 仍为 null 且
+    本批观测到非空取值的列，未观测到真实值的列保持原样。
+    """
+    if not any(pa.types.is_null(field.type) for field in schema):
+        return schema
+    inferred = pa.Schema.from_pandas(frame, preserve_index=False)
+    observed = {
+        name: inferred.field(name).type
+        for name in inferred.names
+        if not pa.types.is_null(inferred.field(name).type)
+    }
+    fields = [
+        (
+            field.with_type(observed[field.name])
+            if pa.types.is_null(field.type) and field.name in observed
+            else field
+        )
+        for field in schema
+    ]
+    return pa.schema(fields, metadata=schema.metadata)
+
+
 def append_versions(path: Path, frame: pd.DataFrame, schema: pa.Schema) -> int:
     """仅追加原分区尚无的完整行，同一证券/报告期的多公告、多版本共存。"""
     old = pd.read_parquet(path) if path.exists() else frame.iloc[:0]
-    inferred = pa.Schema.from_pandas(frame, preserve_index=False)
     # 历史季报某列全空时 Parquet 类型可以为 null；首个真实披露值确定该列类型。
     known = pq.read_schema(path) if path.exists() else schema
-    incoming = pa.schema(
-        [inferred.field(f.name) if pa.types.is_null(f.type) else f for f in schema]
-    )
+    incoming = _typed_schema(schema, frame)
     target = pa.unify_schemas([known.remove_metadata(), incoming], promote_options="permissive")
     typed = pa.Table.from_pandas(frame, schema=incoming, preserve_index=False)
     new = typed.to_pandas().drop_duplicates(ignore_index=True)
@@ -137,7 +161,8 @@ def sync_market(
             frame = client._query_with_pagination(
                 api, fields=schema.names, page_limit=3000, trade_date=day
             )
-            pending[family] = (path, schema, frame)
+            # 最新分区整列为空时该列类型可能是 null，须按本日真实取值确定类型。
+            pending[family] = (path, _typed_schema(schema, frame), frame)
         if not frame.trade_date.eq(day).fillna(False).all() or (
             frame.empty and family not in EMPTY_ALLOWED
         ):

@@ -547,10 +547,17 @@ def test_format_next_day_instructions_lists_sell_and_buy(temp_paper_storage):
     assert '下一交易日指令 (20260203)' in text
     assert '卖1笔 买1笔' in text
     assert text.index('卖出-') < text.index('买入-')
-    assert '1. 三维通信(603115.SH)' in text
-    assert '量100, 因减仓调整' in text
-    assert '1. 贵州茅台(600519.SH)' in text
-    assert '量200, 权20.00%, 因补位槽位-加仓买入（无可用空槽）' in text
+    assert '三维通信(603115.SH)' in text
+    assert '贵州茅台(600519.SH)' in text
+    # 表格列头（价格缺省时降级为 "-"，runner 无 storage）
+    assert 'T1跌停' in text
+    assert 'T1涨停' in text
+    assert '预计金额' in text
+    assert '预计回收' in text
+    assert '合计回收: 约 0 元' in text
+    assert '合计支出: 约 0 元' in text
+    # 买入原因按旧口径归一化（去掉重复补位标签）
+    assert '补位槽位-加仓买入（无可用空槽）' in text
 
 
 def test_print_positions_outputs_next_day_instructions_before_summary(monkeypatch):

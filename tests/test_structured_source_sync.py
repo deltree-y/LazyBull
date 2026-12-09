@@ -201,6 +201,49 @@ def test_old_undated_restatement_keeps_first_actual_observation_date(tmp_path):
     assert pd.read_parquet(saved[0]).profit.tolist() == [11.0] and path.read_bytes() == old_digest
 
 
+def test_market_sync_lifts_empty_column_type_on_first_real_value(tmp_path):
+    """整列为空的分区落成 null 类型后，真实停牌时段出现时须按实际值提升列类型。
+
+    复现场景：`removed` reset 后首日 suspend_timing 全空（写出 null 类型分区），
+    次日 TuShare 返回真实停牌时段，直接按最新分区 schema cast 会报
+    `Unsupported cast from large_string to null`。
+    """
+    columns = ["ts_code", "trade_date", "suspend_timing", "suspend_type"]
+    first, second = "20261102", "20261103"
+    for day in (first, second):
+        prices = pd.DataFrame({"ts_code": ["A.SH"], "trade_date": day, "close": [10.0]})
+        factors = pd.DataFrame({"ts_code": ["A.SH"], "trade_date": day, "adj_factor": [1.0]})
+        for area, frame in (("daily", prices), ("adj_factor", factors)):
+            path = day_path(tmp_path, f"raw/{area}", day)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            frame.to_parquet(path, index=False)
+    prior = day_path(tmp_path, "raw/suspend", "20261101")
+    prior.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([["A.SH", "20261101", None, "S"]], columns=columns).to_parquet(prior, index=False)
+    assert pa.types.is_null(pq.read_schema(prior).field("suspend_timing").type)
+    batches = {
+        first: pd.DataFrame([["A.SH", first, None, "S"]], columns=columns),
+        second: pd.DataFrame([["A.SH", second, "09:30-10:30", "S"]], columns=columns),
+    }
+
+    def query(api, *, offset, trade_date, fields, limit):
+        assert api == "suspend_d" and fields.split(",") == columns
+        return batches[trade_date].iloc[offset : offset + limit].copy()
+
+    client = TushareClient.__new__(TushareClient)
+    client.query = query
+    for day in (first, second):
+        assert structured_sync.sync_market(tmp_path, client, day, families=("suspend",)) == {
+            "suspend": 1
+        }
+    empty_day = pq.read_schema(day_path(tmp_path, "raw/suspend", first)).field("suspend_timing")
+    assert pa.types.is_null(empty_day.type)
+    saved = pd.read_parquet(day_path(tmp_path, "raw/suspend", second))
+    assert saved.suspend_timing.tolist() == ["09:30-10:30"]
+    typed = pq.read_schema(day_path(tmp_path, "raw/suspend", second)).field("suspend_timing")
+    assert not pa.types.is_null(typed.type)
+
+
 def test_margin_change_uses_twenty_observed_quotes_within_clean_market(tmp_path):
     from src.lazybull.v2.store.panel_builder import _complete_sparse_margin
 

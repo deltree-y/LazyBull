@@ -12,6 +12,7 @@
 示例：
   python scripts/paper_trade.py config --buy-price close --sell-price close --top-n 5 --initial-capital 500000 --rebalance-freq 5 --position-sizing equal
   python scripts/paper_trade.py run --trade-date 20260121
+  python scripts/paper_trade.py run --trade-date next
   python scripts/paper_trade.py positions --trade-date 20260122
 """
 
@@ -938,7 +939,7 @@ def main():
     run_parser.add_argument(
         "--trade-date",
         default=pd.Timestamp.today().strftime("%Y%m%d"),
-        help="交易日期，格式YYYYMMDD（默认：当前日期）",
+        help="交易日期，格式YYYYMMDD（默认：当前日期；也可传 next = 上次处理日之后的下一交易日）",
     )
     run_parser.add_argument("--model-version", type=int, help="ML模型版本（覆盖配置）")
     run_parser.add_argument("--engine", choices=("legacy", "v2"), help="纸面执行引擎")

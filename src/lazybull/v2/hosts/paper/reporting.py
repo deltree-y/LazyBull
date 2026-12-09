@@ -10,7 +10,7 @@ data/paper 布局），属已登记的只读过渡依赖。
 
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 from loguru import logger
@@ -22,6 +22,10 @@ from src.lazybull.paper.models import normalize_trade_reason
 from src.lazybull.paper.runner import PaperTradingRunner
 from src.lazybull.paper.runtime import PaperTradeExecutionResult
 from src.lazybull.paper.storage import PaperStorage
+from src.lazybull.v2.hosts.paper.instruction_format import (
+    build_instruction_rows,
+    format_instruction_table,
+)
 
 
 @dataclass
@@ -360,7 +364,7 @@ def format_next_day_instructions(
     runner: Optional[PaperTradingRunner] = None,
     stock_names: Optional[Dict[str, str]] = None,
 ) -> str:
-    """格式化下一交易日待执行买卖指令。"""
+    """格式化下一交易日待执行买卖指令（等宽表格：名称/数量/权重/T0 收盘/涨跌停/金额）。"""
     active_runner = runner or PaperTradingRunner(verbose=False)
     corrected_trade_date = active_runner._correct_trade_date(trade_date)
     next_trade_date = active_runner._get_next_trade_date(corrected_trade_date)
@@ -369,49 +373,87 @@ def format_next_day_instructions(
         return "下一交易日指令: 无后续交易日"
 
     instructions = active_runner.paper_storage.load_instructions(next_trade_date) or []
-    resolved_stock_names = stock_names
-    if resolved_stock_names is None:
-        loader = DataLoader(active_runner.storage, verbose=False)
-        resolved_stock_names = _build_stock_names(loader)
-
-    buy_instructions = [instruction for instruction in instructions if instruction.action == "buy"]
-    sell_instructions = [
-        instruction for instruction in instructions if instruction.action == "sell"
-    ]
 
     lines = [f"下一交易日指令 ({next_trade_date})"]
     if not instructions:
         lines.append("无待执行买卖指令")
         return "\n".join(lines)
 
+    sell_instructions = [
+        instruction for instruction in instructions if instruction.action == "sell"
+    ]
+    buy_instructions = [instruction for instruction in instructions if instruction.action == "buy"]
     lines.append(f"卖{len(sell_instructions)}笔 买{len(buy_instructions)}笔")
 
+    loader, daily_frame = _load_instruction_context(active_runner, corrected_trade_date)
+    resolved_stock_names = stock_names
+    if resolved_stock_names is None:
+        resolved_stock_names = _build_stock_names(loader) if loader is not None else {}
+
     if sell_instructions:
+        lines.append("")
         lines.append("卖出-")
-        for index, instruction in enumerate(sell_instructions, 1):
-            name = resolved_stock_names.get(instruction.ts_code, "")
-            label = f"{name}({instruction.ts_code})" if name else instruction.ts_code
-            lines.append(f"{index}. {label}")
-            lines.append(f"   量{instruction.shares}, 因{instruction.reason}")
+        lines.extend(
+            format_instruction_table(
+                build_instruction_rows(
+                    sell_instructions,
+                    action="sell",
+                    stock_names=resolved_stock_names,
+                    daily_frame=daily_frame,
+                ),
+                "sell",
+            )
+        )
 
     if buy_instructions:
-        if sell_instructions:
-            lines.append("")
+        lines.append("")
         lines.append("买入-")
-        for index, instruction in enumerate(buy_instructions, 1):
-            name = resolved_stock_names.get(instruction.ts_code, "")
-            label = f"{name}({instruction.ts_code})" if name else instruction.ts_code
-            normalized_reason = normalize_trade_reason(instruction.reason)
-            weight_str = _extract_weight(normalized_reason, instruction.target_weight)
-            parts = [f"量{instruction.shares}"]
-            if weight_str:
-                parts.append(weight_str)
-            if normalized_reason:
-                parts.append(f"因{normalized_reason}")
-            lines.append(f"{index}. {label}")
-            lines.append(f"   {', '.join(parts)}")
+        lines.extend(
+            format_instruction_table(
+                build_instruction_rows(
+                    _normalized_buy_items(buy_instructions),
+                    action="buy",
+                    stock_names=resolved_stock_names,
+                    daily_frame=daily_frame,
+                ),
+                "buy",
+            )
+        )
 
     return "\n".join(lines)
+
+
+def _normalized_buy_items(instructions: List[Any]) -> List[Dict[str, Any]]:
+    """买入指令 → 展示项（原因按旧口径归一化，去掉重复补位标签）。"""
+    return [
+        {
+            "ts_code": instruction.ts_code,
+            "shares": instruction.shares,
+            "target_weight": instruction.target_weight,
+            "reason": normalize_trade_reason(instruction.reason),
+        }
+        for instruction in instructions
+    ]
+
+
+def _load_instruction_context(
+    runner: PaperTradingRunner, trade_date: str
+) -> tuple[Optional[DataLoader], Optional[pd.DataFrame]]:
+    """加载指令展示所需的 T0 行情（只读；失败仅告警，价格列降级为 ``-``）。"""
+    storage = getattr(runner, "storage", None)
+    if storage is None:
+        return None, None
+    try:
+        loader = DataLoader(storage, verbose=False)
+    except Exception as exc:  # noqa: BLE001 - 展示层降级：加载失败不阻断指令清单
+        logger.warning(f"指令展示初始化数据加载失败: {exc}")
+        return None, None
+    try:
+        daily_frame = loader.load_clean_daily_by_date(trade_date)
+    except Exception as exc:  # noqa: BLE001 - 展示层降级：缺 T0 行情不阻断指令清单
+        logger.warning(f"指令展示加载 T0({trade_date}) 行情失败: {exc}")
+        daily_frame = None
+    return loader, daily_frame
 
 
 def format_trade_result(result: PaperTradeExecutionResult) -> str:

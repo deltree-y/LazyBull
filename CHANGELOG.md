@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.211.88] - 2026-12-09
+
+- 恢复 v2 纸面 `run --trade-date next`：v2 切换后该写法会把字面量 `next` 直接传给宿主，`TradeDate.from_str` 校验失败或在「逐日推进」守卫处报错（`batch_paper_trade.ps1` 的「首日指定日期、后续 trade-date=next」因此失效）。
+- v2 入口 `run_v2_day` 统一解析 `next`：解析为权威快照最后处理日之后的下一个交易日（与逐日推进守卫同源）；`reset-t0` 后无权威处理日时回退到今日起最近开市日；日历未覆盖时报错且不驱动。
+- `--trade-date` 帮助文本、README 与 `docs/guide/v2_value_paper.md` 补充 `next` 用法；新增三组回归（有权威、无权威、日历未覆盖）。
+
+## [0.211.87] - 2026-12-09
+
+- 修复 A2.0 日更 `structured_sync.sync_market` 在「历史分区该列整列为空」之后遇到首个真实取值时的 Parquet 类型崩溃（`Unsupported cast from large_string to null`）：`raw/suspend` 多数交易日的 `suspend_timing` 整列为空，落盘列类型被写成 `null`；次日 TuShare 返回真实停牌时段时，按最新分区 schema 直接 cast 必然失败，表现为 `reset-t0` 后第二个交易日日跑中断。
+- 新增 `structured_sync._typed_schema`：只把 schema 中仍为 `null` 且本批观测到非空取值的列提升为本批实际类型，未观测到真实值的列保持原样；`sync_market` 与 `append_versions` 共用该实现（后者原有同先例逻辑收敛到此）。
+- 补回归：邻日 `suspend` 分区为 `null` 类型、当日首现真实 `suspend_timing` 时同步成功并落盘为字符串列；全空日仍按 `null` 类型写入（保持原行为）。
+
+## [0.211.86] - 2026-12-09
+
+- 纸面「下一交易日指令」由逐行清单改为等宽表格：补充股票名称、T0 收盘价、T1 涨停/跌停参考价、单笔预计金额与「合计支出/合计回收」。买入列 = 序号、名称(代码)、买入量、权重、T0 收盘、T1 涨停、预计金额、原因；卖出列 = 序号、名称(代码)、卖出量、权重、T0 收盘、T1 跌停、预计回收、原因。
+- 涨跌停参考价由 T0 收盘价乘板块涨跌幅限制后四舍五入到分得到（主板 10%、创业板/科创板 20%、北交所 30%、ST 5%），不读取 T1 行情；合计金额按 T0 收盘价估算，T1 实际成交价仍以引擎记账为准。
+- 缺 T0 收盘价时该行价格/金额列降级为 `-` 且不计入合计，并在合计行显式提示未计入只数，不做任何兜底推算。
+- 终端（`paper_trade.py run/positions`）与 v2 日驱动推送共用同一实现 `v2/hosts/paper/instruction_format.py`；宿主侧仅保留一行委托调用，文件行数维持在硬上限内。
+
 ## [0.211.85] - 2026-12-09
 
 - `paper_trade.py adjust reset-t0` 在 v2 下恢复为「清空账户、恢复初始状态」语义（与 legacy 一致）：删除权威快照 `engine_state.bin` 与全部派生产物（`state/`、`trades/`、`nav/`、`runs/`、`pending_buys/`、`pending_sells/`、`instructions/`），保留 `config.yaml` 与写锁文件，使下一次 `run --trade-date <day>` 的日期成为新的 T0 起点。此前 v2 实现只清未执行的信号/延迟队列、保留权威日期，导致重置后仍被「逐日推进」约束锁在旧起点。远端只读模式拒绝执行。

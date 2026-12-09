@@ -165,6 +165,7 @@ from src.lazybull.v2.hosts.paper.daily_assembly import (
     ReadinessReport,
     assemble_daily_data,
 )
+from src.lazybull.v2.hosts.paper.instruction_format import format_instruction_frame_lines
 from src.lazybull.v2.hosts.paper.instruction_projection import (
     inject_instruction_shares,
     resolve_t0_status,
@@ -1165,35 +1166,9 @@ class PaperHost(PaperHostRecoveryMixin):
         if fills:
             buy_count = sum(1 for row in fills if row.get("action") == "buy")
             lines.append(f"T1执行: 买{buy_count}笔 卖{len(fills) - buy_count}笔")
-        lines.extend(self._format_instruction_lines(instructions_date, frame))
+        lines.extend(
+            format_instruction_frame_lines(
+                instructions_date, frame, t0_date=corrected, loader=self.loader
+            )
+        )
         return "\n".join(lines)
-
-    @staticmethod
-    def _format_instruction_lines(
-        instructions_date: Optional[str], frame: Optional[pd.DataFrame]
-    ) -> List[str]:
-        """指令帧 → 推送文本行（先卖后买序；空帧/无次日 ⇒ 对应提示行）。"""
-        if instructions_date is None:
-            return ["下一交易日指令: 无后续交易日"]
-        if frame is None or len(frame) == 0:
-            return [f"下一交易日指令 ({instructions_date})", "无待执行买卖指令"]
-        rows = frame.to_dict("records")
-        sell_rows = [row for row in rows if row["action"] == "sell"]
-        buy_rows = [row for row in rows if row["action"] == "buy"]
-        lines = [
-            f"下一交易日指令 ({instructions_date})",
-            f"卖{len(sell_rows)}笔 买{len(buy_rows)}笔",
-        ]
-        if sell_rows:
-            lines.append("卖出-")
-            for index, row in enumerate(sell_rows, 1):
-                lines.append(f"{index}. {row['ts_code']}")
-                lines.append(f"   量{int(row['shares'])}, 因{row['reason']}")
-        if buy_rows:
-            lines.append("买入-")
-            for index, row in enumerate(buy_rows, 1):
-                lines.append(f"{index}. {row['ts_code']}")
-                weight = float(row.get("target_weight", 0.0) or 0.0)
-                weight_text = f", 权{weight:.2%}" if weight > 0 else ""
-                lines.append(f"   量{int(row['shares'])}{weight_text}, 因{row['reason']}")
-        return lines

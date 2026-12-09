@@ -12,6 +12,7 @@ from typing import Any, Dict, Mapping, Optional
 
 import pandas as pd
 import yaml
+from loguru import logger
 
 from src.lazybull.paper.models import AccountState, Position
 from src.lazybull.data.ensure import ensure_value_day
@@ -95,6 +96,28 @@ def assert_production_switch_allowed(evidence_dir: Path, *, authorized: bool) ->
         raise PaperHostError(f"真实切换仍有阻塞项: {status['blocked_reasons']}")
 
 
+def _resolve_next_requested_day(host: Any, *, today: Optional[str] = None) -> str:
+    """`trade-date=next` 统一解析：权威最后处理日的下一交易日；无权威 ⇒ 今日起最近开市日。
+
+    与 legacy `PaperCalendarMixin._resolve_next_requested_trade_date` 同义（上次执行日之后
+    的下一个交易日），但 v2 的“上次执行日”取权威快照最后处理日，与 `run_v2_day` 的
+    “应从 previous 的下一交易日逐日推进”守卫同源；reset-t0 后无权威时回退到今日起最近开市日。
+    """
+    last = host.store.get_authority_last_date()
+    if last is not None:
+        resolved = host._next_trade_date(last)
+        if resolved is None:
+            raise PaperHostError(f"交易日历未覆盖 {last} 之后的交易日，无法解析 trade-date=next")
+        logger.info(f"trade_date=next 解析为上次处理日 {last} 之后的下一个交易日 {resolved}")
+        return resolved
+    start = today or pd.Timestamp.now(tz="Asia/Shanghai").strftime("%Y%m%d")
+    for day in host._calendar_strs:
+        if day >= start:
+            logger.info(f"trade_date=next 无权威处理日，解析为从 {start} 起的最近交易日 {day}")
+            return day
+    raise PaperHostError(f"交易日历未覆盖 {start} 之后的交易日，无法解析 trade-date=next")
+
+
 def run_v2_day(
     trade_date: str,
     *,
@@ -107,6 +130,8 @@ def run_v2_day(
     if flat is not None:
         flat["model_version"] = model_version
     host = create_paper_host(store=paper_root, config_flat=flat, data_root=data_root)
+    if str(trade_date).strip().lower() == "next":
+        trade_date = _resolve_next_requested_day(host)
     if getattr(getattr(host, "signal", None), "model_asof", None):
         from src.lazybull.v2.hosts.paper.daily_assembly import require_market_close
 
