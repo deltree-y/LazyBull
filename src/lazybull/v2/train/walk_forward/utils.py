@@ -19,7 +19,7 @@ P3-T3 搬运原样自 src.lazybull.ml.walk_forward.utils（2026-10-22），零�
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import pandas as pd
 from dateutil.relativedelta import relativedelta
@@ -494,6 +494,8 @@ def generate_walk_forward_splits_by_count(
     train_window_years: int = 5,
     test_window_months: int = 6,
     rebalance_freq: Optional[int] = None,
+    *,
+    end_at_cutoff: bool = False,
 ) -> List[WalkForwardSplit]:
     """按切分数量和最终日期反推 walk-forward 切分。
 
@@ -535,14 +537,20 @@ def generate_walk_forward_splits_by_count(
     if latest_search_start is None:
         raise ValueError(f"final_date={aligned_final_date} 之前没有可用交易日，无法生成切分")
 
-    current_train_end, current_built = _wf_find_latest_valid_train_end(
-        all_trade_dates,
-        search_start=latest_search_start,
-        test_end_upper_bound=aligned_final_date,
-        train_window_years=train_window_years,
-        test_window_months=test_window_months,
-        rebalance_freq=rebalance_freq,
-    )
+    if end_at_cutoff:
+        # 同一向前回推函数处理末折。边界仅供定位前一交易日，不读截止后的真实行情。
+        boundary = (_wf_to_datetime(aligned_final_date) + timedelta(days=1)).strftime("%Y%m%d")
+        sliced = [day for day in all_trade_dates if day <= aligned_final_date] + [boundary]
+        start, first, last, current_train_end = _walk_back_one_split(
+            sliced, boundary, split_count - 1, train_window_years, test_window_months, rebalance_freq,
+        )
+        current_built = (start, first, last)
+    else:
+        current_train_end, current_built = _wf_find_latest_valid_train_end(
+            all_trade_dates, search_start=latest_search_start, test_end_upper_bound=aligned_final_date,
+            train_window_years=train_window_years, test_window_months=test_window_months,
+            rebalance_freq=rebalance_freq,
+        )
     newer_split_test_start = None
 
     for rev_idx in range(split_count):
@@ -670,3 +678,42 @@ def print_splits_summary(
         )
 
     logger.info("=" * 80)
+
+
+def _normalize_selected_split_indices(raw_indices: Optional[Sequence[int]]) -> List[int]:
+    """规范化 split 下标列表：去重保序，且要求非负整数。
+
+    P3-T3(§17.2/P2-8):归一化逻辑搬自旧 ``ml/walk_forward/cli.py``(归 train
+    config 层);旧文件不动(生产在用),薄入口经本函数解析。
+    """
+    if not raw_indices:
+        return []
+
+    normalized: List[int] = []
+    seen = set()
+    for raw_index in raw_indices:
+        split_index = int(raw_index)
+        if split_index < 0:
+            raise ValueError(f"selected_split_indices 仅支持非负整数，收到: {split_index}")
+        if split_index in seen:
+            continue
+        seen.add(split_index)
+        normalized.append(split_index)
+    return normalized
+
+
+def _filter_splits_by_selected_indices(
+    splits: List[WalkForwardSplit],
+    selected_split_indices: Optional[Sequence[int]],
+) -> List[WalkForwardSplit]:
+    """按指定 split 下标过滤切分;为空时返回原列表。"""
+    if not selected_split_indices:
+        return splits
+
+    existing_indices = {split.split_index for split in splits}
+    missing_indices = [index for index in selected_split_indices if index not in existing_indices]
+    if missing_indices:
+        raise ValueError(f"selected_split_indices 包含不存在的 split 下标: {missing_indices}")
+
+    selected_index_set = set(selected_split_indices)
+    return [split for split in splits if split.split_index in selected_index_set]

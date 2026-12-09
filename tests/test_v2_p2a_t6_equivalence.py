@@ -988,7 +988,7 @@ class _PassedCounter:
             self.passed += 1
 
 
-def test_t6_suite_forbids_real_config_read(monkeypatch):
+def test_t6_suite_forbids_real_config_read(monkeypatch, tmp_path):
     """永久回归：禁止读取替身 + 计数断言。
 
     把新旧两侧信号/工厂模块绑定的 ``get_stock_selection_models_root`` 替换为
@@ -1022,7 +1022,7 @@ def test_t6_suite_forbids_real_config_read(monkeypatch):
         "-k",
         "not test_t6_suite_forbids_real_config_read",
         "--basetemp",
-        str(Path(__file__).resolve().parents[1] / "temp" / "t6_inner_pytest"),
+        str(tmp_path / "t6_inner_pytest"),
         str(Path(__file__)),
     ]
     last_exit: Optional[int] = None

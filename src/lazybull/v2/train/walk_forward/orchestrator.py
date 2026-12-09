@@ -57,12 +57,14 @@ from src.lazybull.v2.train.trainer import V2Trainer, params_from_config, validat
 
 from .backtest import BacktestHostParams, build_oos_backtest_kwargs, merge_backtest_metrics
 from .data_state import (
+    checkpoint_fold,
+    restore_fold,
     collect_data_state,
     collect_environment_identity,
     compute_enhanced_data_state_id,
     verify_consumed_file_identities,
 )
-from .deploy_training import execute_deploy_training
+from .deploy_training import execute_deploy_training, train_deployment_model
 from .identity_collect import (
     acquire_non_store_identities,
     collect_identity_extra_sections,
@@ -79,6 +81,8 @@ from .split_training import execute_skip_training_evaluation, execute_split_trai
 from .summary import build_summary_args_view, write_walk_forward_summary
 from .training_core import TrainFoldParams, _build_main_board_codes
 from .utils import (
+    _normalize_selected_split_indices,
+    _filter_splits_by_selected_indices,
     WalkForwardSplit,
     generate_walk_forward_splits_by_count,
     print_splits_summary,
@@ -160,6 +164,10 @@ class OrchestratorHostConfig:
     # run 期一致性守卫——同时非 None 且不等 ⇒ ValueError;R2-T5A-10:run 期解析值
     # 经 trainer.bind_sleeve_identity 同步,host-only 携带 ⇒ 模型 metadata 同值)
     sleeve_identity: Optional[tuple[str, int]] = None
+    model_publication: Optional[Callable[[int, str], Path]] = None
+    training_input_files: Optional[Callable[[], list[dict]]] = None
+    completed_deployment: bool = False
+    value_input_reader: Optional[Callable[[str], pd.DataFrame]] = None
 
     def __post_init__(self) -> None:
         # P3-T5:袖子身份校验(与 trainer 同一实现,宿主配置构造期 fail-fast)
@@ -171,45 +179,6 @@ class OrchestratorHostConfig:
         if self.run_log_csv:
             return self.run_log_csv
         return str(Path(self.output_root) / "models" / "stock_selection" / "ml_train_runs.csv")
-
-
-def _normalize_selected_split_indices(raw_indices: Optional[Sequence[int]]) -> List[int]:
-    """规范化 split 下标列表：去重保序，且要求非负整数。
-
-    P3-T3(§17.2/P2-8):归一化逻辑搬自旧 ``ml/walk_forward/cli.py``(归 train
-    config 层);旧文件不动(生产在用),薄入口经本函数解析。
-    """
-    if not raw_indices:
-        return []
-
-    normalized: List[int] = []
-    seen = set()
-    for raw_index in raw_indices:
-        split_index = int(raw_index)
-        if split_index < 0:
-            raise ValueError(f"selected_split_indices 仅支持非负整数，收到: {split_index}")
-        if split_index in seen:
-            continue
-        seen.add(split_index)
-        normalized.append(split_index)
-    return normalized
-
-
-def _filter_splits_by_selected_indices(
-    splits: List[WalkForwardSplit],
-    selected_split_indices: Optional[Sequence[int]],
-) -> List[WalkForwardSplit]:
-    """按指定 split 下标过滤切分;为空时返回原列表。"""
-    if not selected_split_indices:
-        return splits
-
-    existing_indices = {split.split_index for split in splits}
-    missing_indices = [index for index in selected_split_indices if index not in existing_indices]
-    if missing_indices:
-        raise ValueError(f"selected_split_indices 包含不存在的 split 下标: {missing_indices}")
-
-    selected_index_set = set(selected_split_indices)
-    return [split for split in splits if split.split_index in selected_index_set]
 
 
 class V2WalkForwardOrchestrator:
@@ -238,6 +207,7 @@ class V2WalkForwardOrchestrator:
         runtime_derivers: Any = None,
         runtime_lookups: Optional[Dict[str, Any]] = None,
         frozen_through: Optional[str] = None,
+        trade_calendar: Optional[pd.DataFrame] = None,
     ) -> None:
         if source_mode not in (SOURCE_PANEL, SOURCE_CS_TRAIN_VERIFY):
             raise ValueError(f"未知数据源模式: {source_mode!r}")
@@ -260,6 +230,7 @@ class V2WalkForwardOrchestrator:
         from src.lazybull.v2.store.row_domain import LABEL_FILTERED_THROUGH
 
         self._frozen_through = frozen_through or LABEL_FILTERED_THROUGH
+        self._trade_calendar = trade_calendar
         self._store_receipts: List[Any] = []  # 废弃占位(P1-1 后由 store.consumed_files 取代)
         self._last_store: Any = None  # 本次 run 的 store(panel 模式;数据态收尾消费)
         self._consumed_extra_records: List[Dict[str, Any]] = []  # 非 store 输入运行前枚举
@@ -346,6 +317,7 @@ class V2WalkForwardOrchestrator:
             trade_cal,
             main_board_codes,
             store,
+            **({"trainer": trainer, "asof": final_date} if self._host.model_publication is not None else {}),
         )
 
         trainer.frame_cache.clear()  # run 收尾兜底释放(P1-2/R02)
@@ -417,7 +389,7 @@ class V2WalkForwardOrchestrator:
 
         # P3-T3 评审处置(P1-3 ≡ R03):缺省信号工厂会从只读 data_root 解析模型根,
         # 与隔离 output_root 注册错位 ⇒ 启用 OOS 回测时必须注入经校验的信号工厂
-        if self._host.backtest.oos_backtest and self._host.signal_factory is None:
+        if self._host.backtest.oos_backtest and self._host.signal_factory is None and self._host.model_publication is None:
             raise ValueError(
                 "oos_backtest 启用必须注入 signal_factory(宿主构造,绑定隔离输出根模型目录;"
                 "缺省路径会从只读 data_root 解析同号模型,P3-T3 评审 P1-3/R03 阻断)"
@@ -447,7 +419,8 @@ class V2WalkForwardOrchestrator:
 
         纯提取式拆分（复杂度门：run 255 行 > 硬上限 150，行为逐字不变）。
         """
-        wf_run_id = f"wf_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
+        wf_run_id = self._host.batch_run_id if self._host.model_publication else None
+        wf_run_id = wf_run_id or f"wf_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
         logger.info(f"Walk-forward 运行ID: {wf_run_id}")
 
         trade_cal = self._load_trade_cal()
@@ -585,6 +558,8 @@ class V2WalkForwardOrchestrator:
     # ------------------------------------------------------------------
 
     def _load_trade_cal(self) -> pd.DataFrame:
+        if self._trade_calendar is not None:
+            return self._trade_calendar
         trade_cal = self._loader.load_clean_trade_cal()
         if trade_cal is None:
             trade_cal = self._loader.load_trade_cal()
@@ -617,6 +592,7 @@ class V2WalkForwardOrchestrator:
             train_window_years=config.train_window_months // 12,
             test_window_months=test_window_months,
             rebalance_freq=rebalance_freq,
+            **({"end_at_cutoff": True} if self._host.model_publication is not None else {}),
         )
         generated_split_count = len(splits)
 
@@ -769,6 +745,8 @@ class V2WalkForwardOrchestrator:
         store_files: List[Dict[str, Any]] = []
         if self._source_mode == SOURCE_PANEL and self._last_store is not None:
             store_files = list(self._last_store.consumed_files)
+        if self._host.training_input_files is not None:
+            store_files.extend(self._host.training_input_files())
         consumed = dedup_identity_records(store_files + list(self._consumed_extra_records))
         verify_consumed_file_identities(consumed, base_dir=self._host.data_root)
         environment = collect_environment_identity()
@@ -813,6 +791,11 @@ class V2WalkForwardOrchestrator:
 
         for split in splits:
             try:
+                if self._host.model_publication is not None:
+                    previous = restore_fold(Path(self._host.output_root), split.split_index, self._registry.models_dir)
+                    if previous is not None:
+                        results.append(previous)
+                        continue
                 result = self._run_one_split(
                     split,
                     wf_run_id,
@@ -831,10 +814,14 @@ class V2WalkForwardOrchestrator:
                     oos_backtest_months,
                     persistent_signal,
                 )
+                if self._host.model_publication is not None:
+                    checkpoint_fold(Path(self._host.output_root), result, self._registry.models_dir)
                 results.append(result)
             except (InputIdentityDriftError, ReplayContractError):
                 raise  # 评审处置(P2-1 + 复核 P1-1):输入漂移与守卫契约失败必须穿透
             except Exception as exc:
+                if self._host.model_publication is not None:
+                    raise
                 logger.error(f"Split {split.split_index} 训练失败: {exc}")
                 logger.error(traceback.format_exc())
                 logger.warning("继续执行下一个 split...")
@@ -951,6 +938,8 @@ class V2WalkForwardOrchestrator:
             )
             bt_end = bt_end_dt.strftime("%Y%m%d")
             # P2-4:OOS 回测窗冻结上界夹紧(回放纪律;跨缝另行预登记)
+            if self._host.model_publication is not None:
+                bt_end = split.test_end
             if bt_end > self._frozen_through:
                 raise ReplayContractError(
                     f"OOS 回测窗 {bt_start}~{bt_end} 超出冻结上界 {self._frozen_through}"
@@ -979,11 +968,20 @@ class V2WalkForwardOrchestrator:
                 # P2-4:panel 列集收窄 = 本折模型实际特征列(skip 模式取 metadata 列)
                 feature_columns=result.get("feature_columns") or None,
             )
+            if self._host.model_publication is not None:
+                path = self._host.model_publication(result["model_version"], split.train_end)
+                kwargs.update(feature_source="value", published_registry=path,
+                              price_lookback_days=self._host.backtest.price_lookback_days,
+                              value_input_reader=self._host.value_input_reader)
             bt_metrics = self._host.backtest_runner(**kwargs)
+            if self._host.model_publication is not None and not bt_metrics:
+                raise ValueError(f"第 {split.split_index} 折缺少原生回测读数")
             merge_backtest_metrics(result, bt_metrics)
         except (InputIdentityDriftError, ReplayContractError):
             raise  # 复核处置(reviewer1 复核 P1-1):守卫契约失败穿透,不得吞成 bt_metrics={}
         except Exception as exc:
+            if self._host.model_publication is not None:
+                raise
             logger.error(f"Split {split.split_index} OOS回测失败: {exc}")
             logger.error(traceback.format_exc())
             result["bt_metrics"] = {}
@@ -1005,8 +1003,15 @@ class V2WalkForwardOrchestrator:
         trade_cal: pd.DataFrame,
         main_board_codes: set,
         store: Any,
+        *,
+        trainer: Optional[V2Trainer] = None,
+        asof: Optional[str] = None,
     ) -> None:
-        if not deploy_train or skip_training or len(results) == 0:
+        if not deploy_train or skip_training or not results or self._host.completed_deployment:
+            return
+        if trainer is not None:
+            version = train_deployment_model(trainer, config, store, trade_cal, asof)
+            self._host.model_publication(version, asof)
             return
         if deploy_train_end is None:
             logger.error("部署训练区间未成功解析,跳过部署模型训练")

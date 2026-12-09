@@ -4,9 +4,8 @@
 ``_position_market_value`` / ``_generate_nav_curve``（T0 规划 §3.3）。
 方法转函数、显式入参替代 self；数值操作顺序逐字保留。
 
-含估值回退链 2 处（D4，旧 engine.py:743 / :777，原样搬运）：当日成交价
-→ 仓位缓存最后已知价 → 买入价兜底；回退链收敛为单一 helper 是切换后
-改进项（F11 勘误协议 §11 登记），迁移期逐点等价锁定。
+当日成交价缺失时，组合估值、单股估值和纸面收盘发布共用 cached_position_price，
+按仓位缓存最后已知价、买入价的顺序取值（D4，旧 engine.py:743 / :777）。
 
 P2b-T2 修订（D5/CX-02，方案 F12 §4.10）：新增 ``calculate_nav`` 作为账本层
 **唯一 NAV 派生入口**（标量与 pandas Series 双形态，保留索引、dtype、NaN
@@ -19,6 +18,12 @@ import pandas as pd
 from loguru import logger
 
 from src.lazybull.v2.core.execution.price_index import PriceIndexes, get_trade_price
+
+
+def cached_position_price(position: Dict) -> float:
+    """无新成交价时，沿用账本最后已知价，首次估值才使用买入成交价。"""
+    price = position.get("last_known_price")
+    return position.get("buy_trade_price", 0.0) if price is None else price
 
 
 def calculate_portfolio_value(
@@ -48,15 +53,12 @@ def calculate_portfolio_value(
             # 估值回退（D4 第 1 处，旧 engine.py:743 原样搬运）：
             # 股票当日无价格（可能已退市/停牌），使用仓位中缓存的最后已知价格
             # 避免市值突降为 0 导致净值曲线出现虚假跳水
-            trade_price = info.get("last_known_price")
-            if trade_price is None:
-                # 兜底：使用买入价
-                trade_price = info.get("buy_trade_price", 0.0)
-                if trade_price > 0:
-                    logger.warning(
-                        f"股票 {stock} 在 {date.date()} 无价格数据，"
-                        f"用买入价 {trade_price:.2f} 估值（可能已退市）"
-                    )
+            trade_price = cached_position_price(info)
+            if info.get("last_known_price") is None and trade_price > 0:
+                logger.warning(
+                    f"股票 {stock} 在 {date.date()} 无价格数据，"
+                    f"用买入价 {trade_price:.2f} 估值（可能已退市）"
+                )
         else:
             # 更新最后已知价格缓存
             info["last_known_price"] = trade_price
@@ -82,9 +84,7 @@ def position_market_value(
         return None
     trade_price = get_trade_price(price_indexes, date, stock)
     if trade_price is None:
-        trade_price = info.get("last_known_price")
-        if trade_price is None:
-            trade_price = info.get("buy_trade_price", 0.0)
+        trade_price = cached_position_price(info)
     if trade_price is None or trade_price <= 0:
         return None
     return float(info["shares"]) * float(trade_price)

@@ -30,6 +30,7 @@ import pandas as pd
 from loguru import logger
 
 from src.lazybull.v2.common.model_registry import ModelRegistry
+from src.lazybull.v2.common.model_schema import VALUE_FEATURE_CANDIDATES
 from src.lazybull.v2.common.types import ModelConfig, to_plain_data
 from src.lazybull.v2.store.row_domain import LABEL_FILTERED_THROUGH
 from src.lazybull.v2.store.store_identity import canonical_json_sha256
@@ -229,6 +230,7 @@ class V2Trainer:
         trade_cal: Optional[pd.DataFrame] = None,
         topk_values: Sequence[int] = (20, 30, 100, 300),
         sleeve_identity: Optional[tuple[str, int]] = None,
+        value_frames: Any = None,
     ) -> None:
         if source_mode not in (SOURCE_PANEL, SOURCE_CS_TRAIN_VERIFY):
             raise ValueError(
@@ -241,6 +243,7 @@ class V2Trainer:
                 f"{acceptance_purpose!r}"
             )
         self._registry = registry
+        self._value_frames = value_frames
         self._main_board_codes = main_board_codes
         self._source_mode = source_mode
         self._acceptance_purpose = acceptance_purpose
@@ -296,6 +299,14 @@ class V2Trainer:
         cs_train_verify 模式 ``feature_columns`` 传空（该模式返回分区原始全
         schema,适配层禁止传列收窄,T1 口径);panel 模式传候选超集。
         """
+        if self._value_frames is not None:
+            return self._value_frames.evaluation
+        current_value_recipe = (
+            (config.feature_recipe or {}).get("version") == 2
+            and tuple(config.feature_columns) == tuple(VALUE_FEATURE_CANDIDATES)
+        )
+        if self._sleeve_identity == ("value", 2) or current_value_recipe:
+            raise ValueError("当前价值袖需要维护时钟的完整日截面")
         runtime_families = frozenset(
             name
             for name, switch_attr, _lookup_key in _RUNTIME_FAMILY_SWITCHES
@@ -559,6 +570,8 @@ class V2Trainer:
         val_start: str,
         val_end: str,
         store: Any,
+        *,
+        asof: Optional[str] = None,
     ) -> str:
         """训练单折（可为集成）并注册，返回模型版本号（字符串形态，协议签名）。
 
@@ -574,7 +587,13 @@ class V2Trainer:
                 "(生产 offsets=0;如需启用须另行裁决,§17.6 登记)"
             )
 
-        provider = self.make_frame_provider(config, params, store)
+        if self._value_frames is not None:
+            prepared = self._value_frames.prepared(
+                train_start, train_end, val_start, val_end, params.max_feature_missing_ratio
+            )
+            provider = lambda start, end: prepared
+        else:
+            provider = self.make_frame_provider(config, params, store)
 
         (
             model,
@@ -616,6 +635,14 @@ class V2Trainer:
             "test_daily": {},
         }
 
+        if self._value_frames is not None:
+            train_params.update(
+                research_version=self._value_frames.version,
+                shared_input={"clock": self._value_frames.industry_clock,
+                              "macd_start": self._value_frames.macd_start, "arm": "full", "asof": asof or val_end,
+                              "last_label_maturity": data_stats["last_label_maturity"]},
+                calibration_order=[seed for seed, _ in ensemble_meta["sub_model_best_iterations"]],
+            )
         version, full_train_params = self._register_fold(
             config=config,
             model=model,

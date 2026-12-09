@@ -1,0 +1,23 @@
+# 独立百万元纸面账户。正式模型通过 paper_trade.py publish-model 发布。
+extra:
+  engine: v2
+  value_sleeve_version: A2.0
+  a20_model_asof: '20261031'
+paper_trade:
+  initial_capital: 1000000.0
+  buy_price: close
+  sell_price: open
+  universe: mainboard
+  horizon: 20
+portfolio:
+  top_n: 20
+  rebalance_freq: 20
+  stagger_tranches: 2
+  max_per_industry: null
+  max_weight_per_stock: 0.15
+  enable_early_rebalance_on_empty: true
+  min_list_days: 365
+position_management:
+  position_sizing: half_kelly
+  kelly_vol_window: 60
+  kelly_max_leverage: 0.2

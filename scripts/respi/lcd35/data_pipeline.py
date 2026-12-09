@@ -3,46 +3,12 @@ from scripts.respi.lcd35.core import *  # noqa: F401,F403
 from scripts.respi.lcd35.charting import *  # noqa: F401,F403
 
 
-def _normalize_cycle_trade_date(date_value: object) -> Optional[str]:
-    """将周期图日期统一规范为 YYYYMMDD 字符串。"""
-    text = str(date_value or "").strip().replace("-", "")
-    if len(text) < 8:
-        return None
-    text = text[:8]
-    return text if text.isdigit() else None
-
-
-def _build_cycle_close_map(df: Optional[pd.DataFrame]) -> dict[str, float]:
-    """从日线 DataFrame 提取 {trade_date: close} 映射，过滤脏值。"""
-    if (
-        df is None
-        or df.empty
-        or 'trade_date' not in df.columns
-        or 'close' not in df.columns
-    ):
-        return {}
-
-    close_map: dict[str, float] = {}
-    for trade_date, close in zip(df['trade_date'].tolist(), df['close'].tolist()):
-        trade_date_norm = _normalize_cycle_trade_date(trade_date)
-        close_float = _coerce_float(close)
-        if (
-            trade_date_norm is None
-            or close_float is None
-            or not np.isfinite(close_float)
-            or close_float <= 0
-        ):
-            continue
-        close_map[trade_date_norm] = close_float
-    return close_map
-
-
 def _fetch_cycle_chart_data() -> Optional[dict]:
     """按真实账户净值构建周期收益，与三个指数对齐到共同有效日期。"""
     from src.lazybull.paper import PaperStorage
     from src.lazybull.paper.performance import build_account_value_series
     from src.lazybull.data.tushare_client import TushareClient
-    from src.lazybull.v2.hosts.paper.entrypoints import assert_complete_generation_at
+    from src.lazybull.v2.hosts.paper.entrypoints import assert_complete_generation_at, load_display_nav
     paper_root = get_paper_root()
     paper_storage = PaperStorage(root_path=paper_root, verbose=False, smb_reader=_smb_reader)
     assert_complete_generation_at(paper_root, _smb_reader)
@@ -64,7 +30,7 @@ def _fetch_cycle_chart_data() -> Optional[dict]:
     if target_cycle_date is None:
         return None
     account_values = build_account_value_series(
-        paper_storage.load_all_nav(), start_date, target_cycle_date
+        load_display_nav(paper_storage, paper_root, _smb_reader), start_date, target_cycle_date
     )
     if account_values.empty:
         _emit_diag("周期图缺少真实净值记录，等待纸面交易写入，不回填历史持仓")
@@ -84,7 +50,7 @@ def _fetch_cycle_chart_data() -> Optional[dict]:
     fetch_started_at = time.monotonic()
     try:
         with _fetch_network_context():
-            client = TushareClient(verbose=False)
+            client = TushareClient(verbose=False, official_https=True)
 
             shanghai_df = client.query(
                 "index_daily", ts_code=SHANGHAI_INDEX_CODE,
@@ -177,66 +143,6 @@ def _fetch_cycle_chart_data() -> Optional[dict]:
 
 
 # ---------- 个股盈亏排名 ----------
-
-def _normalize_stock_codes(ts_codes: list[str]) -> set[str]:
-    """将 ts_code 列表标准化为 6 位股票代码集合（过滤指数等非股票代码）。"""
-    return {
-        str(ts_code).split('.')[0].strip()
-        for ts_code in ts_codes
-        if str(ts_code).strip() and str(ts_code).split('.')[0].strip().isdigit()
-    }
-
-
-def _normalize_ts_code_key(ts_code: object) -> str:
-    """将代码归一化为大写 ts_code（如 600000.SH），用于持仓与快照匹配。"""
-    text = str(ts_code or '').strip().upper()
-    if not text:
-        return ''
-    if '.' in text:
-        code, suffix = text.split('.', 1)
-        code = code.strip()
-        suffix = suffix.strip()
-        if code and suffix:
-            return f"{code}.{suffix}"
-        return ''
-    if not text.isdigit():
-        return ''
-    if text.startswith('6'):
-        return f"{text}.SH"
-    if text.startswith(('0', '3')):
-        return f"{text}.SZ"
-    if text.startswith(('8', '4')):
-        return f"{text}.BJ"
-    return text
-
-
-def _extract_stock_code6(value: object) -> str:
-    """从多种代码口径中提取 6 位股票代码（如 sh600000、1.600000、600000.SH）。"""
-    text = str(value or '').strip().upper()
-    if not text:
-        return ''
-
-    if text.startswith(('SH', 'SZ', 'BJ')) and len(text) >= 8:
-        candidate = text[2:8]
-        if candidate.isdigit():
-            return candidate
-
-    if '.' in text:
-        parts = [part.strip() for part in text.split('.') if part.strip()]
-        for part in reversed(parts):
-            if len(part) == 6 and part.isdigit():
-                return part
-
-    if len(text) == 6 and text.isdigit():
-        return text
-
-    if len(text) > 6:
-        tail = text[-6:]
-        if tail.isdigit():
-            return tail
-
-    return ''
-
 
 def _fetch_realtime_quotes_efinance(ts_codes: list[str]) -> Optional[pd.DataFrame]:
     """使用 efinance 获取持仓实时行情，返回统一字段 DataFrame。"""
@@ -503,180 +409,8 @@ def _fetch_realtime_quotes_akshare(ts_codes: list[str]) -> Optional[pd.DataFrame
     return pd.DataFrame(rows)
 
 
-def _should_prefer_daily_holdings_snapshot(now: Optional[datetime] = None) -> bool:
-    """判断当前是否应优先使用收盘日线快照而非实时接口。"""
-    current_dt = now or datetime.now()
-    if not _is_trade_day(current_dt, allow_load=True):
-        return True
-
-    current_time = current_dt.time()
-    return current_time < A_SHARE_MORNING_OPEN or current_time > INTRADAY_WINDOW_END
-
-
-def _fetch_daily_snapshot_from_tushare(
-    positions: dict,
-    target_trade_date: str,
-) -> Optional[dict]:
-    """在盘后或非实时报价窗口内，用日线合成持仓快照。"""
-    from src.lazybull.data.tushare_client import TushareClient
-
-    if not positions or not target_trade_date:
-        return None
-
-    quote_rows: list[dict] = []
-    index_pct_map: dict[str, float] = {}
-    fallback_time = "15:00:00"
-
-    try:
-        with _fetch_network_context():
-            client = TushareClient(verbose=False)
-            stock_df = client.query(
-                "daily",
-                trade_date=target_trade_date,
-                fields="ts_code,trade_date,close,pre_close,pct_chg",
-            )
-            if stock_df is None or stock_df.empty:
-                return None
-
-            stock_row_map: dict[str, object] = {}
-            for _, row in stock_df.iterrows():
-                ts_code = _normalize_ts_code_key(row.get("ts_code", ""))
-                if ts_code:
-                    stock_row_map[ts_code] = row
-
-            matched_position_count = 0
-
-            for ts_code, pos in positions.items():
-                normalized_ts_code = _normalize_ts_code_key(ts_code)
-                row = stock_row_map.get(normalized_ts_code)
-                close_float: Optional[float] = None
-                pre_close_float: Optional[float] = None
-                pct_float: float = 0.0
-
-                if row is not None:
-                    matched_position_count += 1
-                    close_float = _coerce_float(row.get("close"))
-                    pre_close_float = _coerce_float(row.get("pre_close"))
-                    pct_raw = _coerce_float(row.get("pct_chg"))
-                    if pct_raw is not None and np.isfinite(pct_raw):
-                        pct_float = float(pct_raw)
-
-                buy_price_float = _coerce_float(getattr(pos, "buy_price", 0.0))
-                if (
-                    close_float is None
-                    or not np.isfinite(close_float)
-                    or close_float <= 0
-                ):
-                    close_float = buy_price_float
-                if (
-                    pre_close_float is None
-                    or not np.isfinite(pre_close_float)
-                    or pre_close_float <= 0
-                ):
-                    pre_close_float = close_float
-                if close_float is None or close_float <= 0:
-                    continue
-                if pre_close_float and pre_close_float > 0:
-                    pct_float = (close_float / pre_close_float - 1.0) * 100.0
-
-                quote_rows.append(
-                    {
-                        "TS_CODE": ts_code,
-                        "NAME": str(ts_code).split(".")[0],
-                        "PRICE": float(close_float),
-                        "PRE_CLOSE": float(pre_close_float),
-                        "PCT_CHG": float(pct_float),
-                        "TIME": fallback_time,
-                    }
-                )
-
-            if matched_position_count <= 0:
-                return None
-
-            window_start = (
-                pd.to_datetime(target_trade_date, format="%Y%m%d") - timedelta(days=7)
-            ).strftime("%Y%m%d")
-            for index_code in (SHANGHAI_INDEX_CODE, SHENZHEN_INDEX_CODE, CSI800_INDEX_CODE):
-                df = client.query(
-                    "index_daily",
-                    ts_code=index_code,
-                    start_date=window_start,
-                    end_date=target_trade_date,
-                    fields="trade_date,close",
-                )
-                if df is None or df.empty:
-                    continue
-                df = df.sort_values("trade_date").reset_index(drop=True)
-                close_map = _build_cycle_close_map(df)
-                target_close = close_map.get(target_trade_date)
-                if target_close is None:
-                    continue
-
-                prev_close: Optional[float] = None
-                for trade_date in reversed(df.get("trade_date", []).tolist()):
-                    trade_date_norm = _normalize_cycle_trade_date(trade_date)
-                    if trade_date_norm is None or trade_date_norm >= target_trade_date:
-                        continue
-                    prev_close = close_map.get(trade_date_norm)
-                    if prev_close is not None:
-                        break
-                if prev_close is None or prev_close <= 0:
-                    pct_float = 0.0
-                else:
-                    pct_float = (target_close / prev_close - 1.0) * 100.0
-                pct_sanitized = _sanitize_intraday_pct(pct_float, INTRADAY_INDEX_PCT_ABS_LIMIT)
-                if pct_sanitized is not None:
-                    index_pct_map[index_code] = pct_sanitized
-    except Exception as exc:
-        _emit_diag(
-            "日线快照回退失败: "
-            f"{type(exc).__name__}: {exc}"
-        )
-        return None
-
-    if not quote_rows:
-        return None
-
-    return {
-        "quotes": pd.DataFrame(quote_rows),
-        "index_pct_map": index_pct_map,
-        "trade_date": target_trade_date,
-    }
-
-
-def _build_post_close_daily_snapshot(
-    snapshot: dict,
-    now: Optional[datetime] = None,
-) -> Optional[dict]:
-    """当实时快照缺失时，尝试用目标交易日收盘数据补全持仓快照。"""
-    if not isinstance(snapshot, dict):
-        return None
-
-    current_dt = now or datetime.now()
-    if _is_realtime_quote_window(current_dt):
-        return None
-
-    positions = snapshot.get("positions", {})
-    if not positions:
-        return None
-
-    target_trade_date = _get_target_cycle_data_date(current_dt, allow_load=True)
-    if not target_trade_date:
-        return None
-
-    fallback_payload = _fetch_daily_snapshot_from_tushare(positions, target_trade_date)
-    if fallback_payload is None:
-        return None
-
-    merged_snapshot = dict(snapshot)
-    merged_snapshot["quotes"] = fallback_payload["quotes"]
-    merged_snapshot["index_pct_map"] = fallback_payload.get("index_pct_map", {})
-    merged_snapshot["quote_source"] = "D"
-    merged_snapshot["current_date"] = str(fallback_payload.get("trade_date", target_trade_date))
-    return merged_snapshot
-
-def _fetch_realtime_holdings_snapshot() -> Optional[dict]:
-    """获取当前持仓实时行情快照。"""
+def _load_published_holdings() -> Optional[dict]:
+    """读取同一已发布代的持仓、现金及模型截止日。"""
     from functools import partial
 
     from src.lazybull.paper import PaperStorage
@@ -685,19 +419,23 @@ def _fetch_realtime_holdings_snapshot() -> Optional[dict]:
 
     paper_root = get_paper_root()
     paper_storage = PaperStorage(root_path=paper_root, verbose=False, smb_reader=_smb_reader)
-    assert_complete_generation_at(paper_root, _smb_reader)
+    authority = assert_complete_generation_at(paper_root, _smb_reader)
     config = paper_storage.load_config()
     if config is None and _smb_reader is not None:
         _emit_diag("远端配置读取失败，保留上次快照")
         return None
     config = config or {}
 
+    a20 = config.get("value_sleeve_version") == "A2.0"
     try:
         initial_capital = float(config.get('initial_capital', 500000.0))
     except (TypeError, ValueError):
         initial_capital = 500000.0
 
     account_state = paper_storage.load_account_state()
+    if a20 and account_state is None:
+        _emit_diag("A2.0 等待首次已发布账户快照")
+        return None
     if account_state is None:
         if _smb_reader is not None:
             _emit_diag("远端账户读取失败，保留上次快照，不视为空仓")
@@ -710,12 +448,20 @@ def _fetch_realtime_holdings_snapshot() -> Optional[dict]:
         if cash is None:
             cash = initial_capital
 
+    published = {}
+    if a20:
+        from pathlib import Path
+        from src.lazybull.v2.hosts.paper.entrypoints import published_account_day
+
+        published = published_account_day(
+            Path(paper_root), _smb_reader, account_state.last_update, authority,
+        )
     annualized_return_func = partial(
         calculate_annualized_return,
         account_start_date=load_account_start_date(paper_storage, config),
     )
 
-    snapshot = {
+    return {
         'positions': positions,
         'cash': cash,
         'initial_capital': initial_capital,
@@ -724,8 +470,17 @@ def _fetch_realtime_holdings_snapshot() -> Optional[dict]:
         'quote_source': '-',
         'index_pct_map': {},
         'quotes': None,
+        'a20_model_asof': published.get('a20_model_asof'),
+        'published_account_day': published,
     }
 
+
+def _fetch_realtime_holdings_snapshot() -> Optional[dict]:
+    """读取已发布账户，以目标交易日收盘或盘中报价估值。"""
+    snapshot = _load_published_holdings()
+    if snapshot is None:
+        return None
+    positions = snapshot["positions"]
     if not positions:
         _set_cached_holdings_snapshot(snapshot)
         _trace_diag("抓快照跳过: 当前无持仓")
@@ -757,59 +512,65 @@ def _fetch_realtime_holdings_snapshot() -> Optional[dict]:
         return snapshot
 
     try:
-        fetch_started_at = time.monotonic()
-        rt_df = _fetch_realtime_quotes_efinance(list(positions.keys()))
-        quote_source = 'E'
-
-        if rt_df is None or rt_df.empty:
-            _emit_diag("抓快照: efinance无可用数据，开始尝试AKShare兜底")
-            rt_df = _fetch_realtime_quotes_akshare(list(positions.keys()))
-            quote_source = 'A'
-
-        if rt_df is None or rt_df.empty:
-            fallback_snapshot = _build_post_close_daily_snapshot(snapshot)
-            if fallback_snapshot is not None:
-                _set_cached_holdings_snapshot(fallback_snapshot)
-                _trace_diag(
-                    "抓快照回退成功: "
-                    f"source=D, rows={len(fallback_snapshot['quotes'])}, positions={len(positions)}"
-                )
-                return fallback_snapshot
-            _emit_diag(
-                "抓快照失败: efinance与AKShare均无可用行情，"
-                f"positions={len(positions)}, proxy_bypass={_should_bypass_proxy_for_fetch()}"
-            )
-            return snapshot
-
-        snapshot['quotes'] = rt_df
-        snapshot['quote_source'] = quote_source
-        index_pct_map = _extract_index_pct_map_from_quote_df(rt_df)
-        cached_index_pct_map = _get_cached_realtime_index_pcts()
-        for code in (SHANGHAI_INDEX_CODE, SHENZHEN_INDEX_CODE, CSI800_INDEX_CODE):
-            if code in index_pct_map:
-                continue
-            pct = _sanitize_intraday_pct(
-                cached_index_pct_map.get(code),
-                INTRADAY_INDEX_PCT_ABS_LIMIT,
-            )
-            if pct is not None:
-                index_pct_map[code] = pct
-        if len(index_pct_map) < 3:
-            _trace_diag(
-                "快照阶段指数未补全，已切后台刷新: "
-                f"cached_codes={sorted(index_pct_map.keys())}"
-            )
-            _refresh_realtime_index_pcts_async()
-        snapshot['index_pct_map'] = index_pct_map
-        _set_cached_holdings_snapshot(snapshot)
-        _trace_diag(
-            "抓快照成功: "
-            f"source={quote_source}, rows={len(rt_df)}, positions={len(positions)}, "
-            f"cost={time.monotonic() - fetch_started_at:.2f}s"
-        )
-        return snapshot
+        return _quote_holdings(snapshot)
     finally:
         _snapshot_fetch_lock.release()
+
+
+def _quote_holdings(snapshot: dict) -> dict:
+    """按报价源优先级更新本轮持仓和指数，并发布有效快照。"""
+    positions = snapshot["positions"]
+    fetch_started_at = time.monotonic()
+    rt_df = _fetch_realtime_quotes_efinance(list(positions.keys()))
+    quote_source = 'E'
+
+    if rt_df is None or rt_df.empty:
+        _emit_diag("抓快照: efinance无可用数据，开始尝试AKShare兜底")
+        rt_df = _fetch_realtime_quotes_akshare(list(positions.keys()))
+        quote_source = 'A'
+
+    if rt_df is None or rt_df.empty:
+        fallback_snapshot = _build_post_close_daily_snapshot(snapshot)
+        if fallback_snapshot is not None:
+            _set_cached_holdings_snapshot(fallback_snapshot)
+            _trace_diag(
+                "抓快照回退成功: "
+                f"source=D, rows={len(fallback_snapshot['quotes'])}, positions={len(positions)}"
+            )
+            return fallback_snapshot
+        _emit_diag(
+            "抓快照失败: efinance与AKShare均无可用行情，"
+            f"positions={len(positions)}, proxy_bypass={_should_bypass_proxy_for_fetch()}"
+        )
+        return snapshot
+
+    snapshot['quotes'] = _complete_live_position_quotes(snapshot, rt_df)
+    snapshot['quote_source'] = quote_source
+    index_pct_map = _extract_index_pct_map_from_quote_df(rt_df)
+    cached_index_pct_map = _get_cached_realtime_index_pcts()
+    for code in (SHANGHAI_INDEX_CODE, SHENZHEN_INDEX_CODE, CSI800_INDEX_CODE):
+        if code in index_pct_map:
+            continue
+        pct = _sanitize_intraday_pct(
+            cached_index_pct_map.get(code),
+            INTRADAY_INDEX_PCT_ABS_LIMIT,
+        )
+        if pct is not None:
+            index_pct_map[code] = pct
+    if len(index_pct_map) < 3:
+        _trace_diag(
+            "快照阶段指数未补全，已切后台刷新: "
+            f"cached_codes={sorted(index_pct_map.keys())}"
+        )
+        _refresh_realtime_index_pcts_async()
+    snapshot['index_pct_map'] = index_pct_map
+    _set_cached_holdings_snapshot(snapshot)
+    _trace_diag(
+        "抓快照成功: "
+        f"source={quote_source}, rows={len(rt_df)}, positions={len(positions)}, "
+        f"cost={time.monotonic() - fetch_started_at:.2f}s"
+    )
+    return snapshot
 
 
 def _build_realtime_portfolio_summary(snapshot: Optional[dict]) -> Optional[dict]:
@@ -835,7 +596,7 @@ def _build_realtime_portfolio_summary(snapshot: Optional[dict]) -> Optional[dict
     if not callable(annualized_return_func):
         annualized_return_func = None
 
-    return build_realtime_portfolio_summary_from_quotes(
+    summary = build_realtime_portfolio_summary_from_quotes(
         positions=snapshot.get('positions', {}),
         cash=cash,
         initial_capital=initial_capital,
@@ -843,6 +604,10 @@ def _build_realtime_portfolio_summary(snapshot: Optional[dict]) -> Optional[dict
         rt_df=snapshot.get('quotes'),
         annualized_return_func=annualized_return_func,
     )
+    if summary is not None and snapshot.get("a20_model_asof"):
+        _check_published_close(snapshot, summary)
+        summary["a20_model_asof"] = snapshot["a20_model_asof"]
+    return summary
 
 
 # ---------- 股票名称缓存 ----------
@@ -857,10 +622,7 @@ def _get_stock_name_map() -> dict[str, str]:
         return _stock_name_cache
 
     try:
-        from src.lazybull.data import DataLoader, Storage
-
-        loader = DataLoader(storage=Storage(root_path=get_data_root()))
-        df = loader.load_clean_stock_basic()
+        df = _read_display_reference("clean/stock_basic.parquet", "load_clean_stock_basic")
         if df is not None and not df.empty and 'ts_code' in df.columns and 'name' in df.columns:
             name_map: dict[str, str] = {}
             for _, row in df.iterrows():
@@ -870,11 +632,9 @@ def _get_stock_name_map() -> dict[str, str]:
                     name_map[code] = str(row['name']).strip()
             _stock_name_cache = name_map
             return name_map
-    except Exception:
-        pass
-
-    _stock_name_cache = {}
-    return _stock_name_cache
+    except (OSError, KeyError, ValueError) as exc:
+        _emit_diag(f"读取股票名称失败 {exc}")
+    return {}
 
 
 def _build_stock_rankings(snapshot: Optional[dict]) -> Optional[list]:
@@ -891,6 +651,7 @@ def _build_stock_rankings(snapshot: Optional[dict]) -> Optional[list]:
         _emit_diag("排行构建跳过: 快照行情为空")
         return None
 
+    stock_names = _get_stock_name_map()
     normalized_position_map: dict[str, object] = {}
     for pos_key, pos in positions.items():
         normalized_key = _normalize_ts_code_key(pos_key)
@@ -928,11 +689,7 @@ def _build_stock_rankings(snapshot: Optional[dict]) -> Optional[list]:
             continue
         matched_rows += 1
         pre_close = row.get('PRE_CLOSE', row.get('pre_close'))
-        current_price = _normalize_cycle_price(
-            price,
-            pre_close,
-            INTRADAY_STOCK_PCT_ABS_LIMIT,
-        )
+        current_price = _holding_rank_price(snapshot, price, pre_close)
         if len(sample_rank_inputs) < 5:
             sample_rank_inputs.append(
                 (
@@ -960,7 +717,6 @@ def _build_stock_rankings(snapshot: Optional[dict]) -> Optional[list]:
         pnl_pct = (current_price - pos.buy_price) / pos.buy_price * 100
         code = ts_code.split('.')[0]
         # 从 stock_basic 查真实名称，查不到用代码兜底
-        stock_names = _get_stock_name_map()
         display_name = stock_names.get(code, code)
         stocks.append({'name': display_name, 'code': code, 'pnl_pct': pnl_pct})
 
@@ -1001,311 +757,6 @@ def _fetch_stock_rankings() -> Optional[list]:
 
 
 # ---------- 日内图数据获取 ----------
-
-def _extract_pct_from_quote_row(row) -> Optional[float]:
-    """从单条实时行情记录中提取当日涨跌幅。"""
-    if row is None:
-        return None
-    pct_direct = _sanitize_intraday_pct(
-        row.get('PCT_CHG', row.get('pct_chg')),
-        INTRADAY_INDEX_PCT_ABS_LIMIT,
-    )
-    if pct_direct is not None:
-        return pct_direct
-    price = _coerce_float(row.get('PRICE', row.get('price')))
-    pre_close = _coerce_float(row.get('PRE_CLOSE', row.get('pre_close')))
-    if price is None or not np.isfinite(price) or price <= 0 or pre_close in (None, 0):
-        return None
-    return _sanitize_intraday_pct(
-        (price / pre_close - 1) * 100,
-        INTRADAY_INDEX_PCT_ABS_LIMIT,
-    )
-
-
-def _derive_pre_close_from_price_and_pct(price: object, pct_chg: object) -> Optional[float]:
-    """根据现价与涨跌幅反推昨收。"""
-    price_float = _coerce_float(price)
-    pct_float = _sanitize_intraday_pct(pct_chg, INTRADAY_STOCK_PCT_ABS_LIMIT)
-    if (
-        price_float is None
-        or not np.isfinite(price_float)
-        or price_float <= 0
-        or pct_float is None
-    ):
-        return None
-    ratio = 1.0 + pct_float / 100.0
-    if abs(ratio) < 1e-8:
-        return None
-    pre_close = price_float / ratio
-    if not np.isfinite(pre_close) or pre_close <= 0:
-        return None
-    return pre_close
-
-
-def _extract_index_pct_map_from_quote_df(rt_df) -> dict[str, float]:
-    """从实时行情表中提取上证、深证与中证800当日涨跌幅。"""
-    pct_map: dict[str, float] = {}
-    if rt_df is None or rt_df.empty:
-        return pct_map
-
-    for _, row in rt_df.iterrows():
-        ts_code = str(row.get('TS_CODE', row.get('ts_code', '')))
-        if ts_code not in (SHANGHAI_INDEX_CODE, SHENZHEN_INDEX_CODE, CSI800_INDEX_CODE):
-            continue
-        pct = _extract_pct_from_quote_row(row)
-        if pct is not None:
-            pct_map[ts_code] = pct
-
-    return pct_map
-
-
-def _extract_index_pct_from_akshare(df, target_code: str) -> Optional[float]:
-    """从 akshare 指数现货表中提取指定指数当日涨跌幅。"""
-    if df is None or df.empty:
-        _emit_diag_once(
-            f"akshare_spot_empty::{target_code}",
-            f"AKShare现货表为空，无法提取指数涨跌幅: {target_code}",
-            stderr=False,
-        )
-        return None
-
-    code_columns = ['代码', 'symbol', 'ts_code']
-    matched = None
-    target_aliases = {target_code}
-    if target_code == SHANGHAI_INDEX_CODE:
-        target_aliases.update({'000001', 'sh000001'})
-    elif target_code == SHENZHEN_INDEX_CODE:
-        target_aliases.update({'399001', 'sz399001'})
-    elif target_code == CSI800_INDEX_CODE:
-        target_aliases.update({'000906', 'sh000906'})
-    for col in code_columns:
-        if col not in df.columns:
-            continue
-        code_series = df[col].astype(str)
-        mask = code_series.isin(target_aliases)
-        if mask.any():
-            matched = df.loc[mask].iloc[0]
-            break
-
-    if matched is None:
-        _emit_diag_once(
-            f"akshare_spot_code_missing::{target_code}",
-            f"AKShare现货表未命中指数代码: {target_code} | 可用列: {list(df.columns)}",
-            stderr=False,
-        )
-        return None
-
-    pct = _coerce_float(matched.get('涨跌幅', matched.get('pct_chg')))
-    if pct is not None:
-        return _sanitize_intraday_pct(pct, INTRADAY_INDEX_PCT_ABS_LIMIT)
-
-    price = _coerce_float(matched.get('最新价', matched.get('最新')))
-    pre_close = _coerce_float(
-        matched.get('昨收', matched.get('昨收盘', matched.get('pre_close')))
-    )
-    if price is None or not np.isfinite(price) or price <= 0 or pre_close in (None, 0):
-        _emit_diag_once(
-            f"akshare_spot_price_invalid::{target_code}",
-            f"AKShare现货记录缺少有效价格/昨收，无法计算涨跌幅: {target_code}",
-            stderr=False,
-        )
-        return None
-    return _sanitize_intraday_pct(
-        (price / pre_close - 1) * 100,
-        INTRADAY_INDEX_PCT_ABS_LIMIT,
-    )
-
-
-def _fetch_realtime_index_pcts_from_akshare() -> dict[str, float]:
-    """使用 AKShare 拉取实时指数涨跌幅。"""
-    pct_map: dict[str, float] = {}
-    fetch_started_at = time.monotonic()
-    _trace_diag("指数抓取开始: source=AKShare")
-
-    try:
-        import akshare as ak  # type: ignore
-
-        getter_name = 'stock_zh_index_spot_sina'
-        getter = getattr(ak, getter_name, None)
-        if getter is None:
-            _emit_diag_once(
-                f"akshare_spot_getter_missing::{getter_name}",
-                f"AKShare实时接口不存在: {getter_name}",
-                stderr=False,
-            )
-        else:
-            try:
-                _trace_diag(f"指数主接口调用: api={getter_name}")
-                with _fetch_network_context():
-                    df = getter()
-                row_count = 0 if df is None else int(len(df))
-                _trace_diag(f"指数主接口返回: api={getter_name}, rows={row_count}")
-                for code in (SHANGHAI_INDEX_CODE, SHENZHEN_INDEX_CODE, CSI800_INDEX_CODE):
-                    if code in pct_map:
-                        continue
-                    pct = _extract_index_pct_from_akshare(df, code)
-                    if pct is not None:
-                        pct_map[code] = pct
-            except Exception as exc:
-                _emit_diag_once(
-                    f"akshare_spot_getter_error::{getter_name}",
-                    f"AKShare实时接口调用失败: {getter_name} | {type(exc).__name__}: {exc}",
-                )
-
-        # 单次抓取未命中中证800时再兜底二次请求，兼顾性能与稳健性。
-        if CSI800_INDEX_CODE not in pct_map:
-            _trace_diag("指数补抓开始: code=000906.SH, mode=fallback")
-            csi800_pct = _fetch_csi800_realtime_pct_akshare()
-            if csi800_pct is not None:
-                pct_map[CSI800_INDEX_CODE] = csi800_pct
-    except Exception:
-        _emit_diag_once(
-            "akshare_spot_import_or_loop_error",
-            "AKShare实时指数获取主流程异常，已回退现有数据",
-        )
-
-    _trace_diag(
-        "指数抓取结束: "
-        f"codes={sorted(pct_map.keys())}, cost={time.monotonic() - fetch_started_at:.2f}s"
-    )
-
-    return pct_map
-
-
-def _fetch_realtime_index_pcts(snapshot: Optional[dict] = None) -> dict[str, float]:
-    """获取上证、深证与中证800当日实时涨跌幅。"""
-    pct_map: dict[str, float] = {}
-    cache_stale = _is_realtime_index_cache_stale(float(REALTIME_REFRESH_INTERVAL))
-
-    if snapshot is not None:
-        snapshot_pct_map = snapshot.get('index_pct_map')
-        if isinstance(snapshot_pct_map, dict):
-            for code in (SHANGHAI_INDEX_CODE, SHENZHEN_INDEX_CODE, CSI800_INDEX_CODE):
-                pct = _sanitize_intraday_pct(
-                    snapshot_pct_map.get(code),
-                    INTRADAY_INDEX_PCT_ABS_LIMIT,
-                )
-                if pct is not None:
-                    pct_map[code] = pct
-        if len(pct_map) < 3:
-            pct_map.update(
-                _extract_index_pct_map_from_quote_df(snapshot.get('quotes'))
-            )
-        if len(pct_map) == 3:
-            return pct_map
-
-    cached_pct_map = _get_cached_realtime_index_pcts()
-    for code in (SHANGHAI_INDEX_CODE, SHENZHEN_INDEX_CODE, CSI800_INDEX_CODE):
-        if code in pct_map:
-            continue
-        pct = _sanitize_intraday_pct(
-            cached_pct_map.get(code),
-            INTRADAY_INDEX_PCT_ABS_LIMIT,
-        )
-        if pct is not None:
-            pct_map[code] = pct
-
-    if len(pct_map) < 3 or cache_stale:
-        _trace_diag(
-            "指数缓存需刷新，触发后台刷新: "
-            f"current_codes={sorted(pct_map.keys())}, cache_stale={cache_stale}"
-        )
-        _refresh_realtime_index_pcts_async()
-
-    missing_codes = [
-        code for code in (SHANGHAI_INDEX_CODE, SHENZHEN_INDEX_CODE, CSI800_INDEX_CODE)
-        if code not in pct_map
-    ]
-    if missing_codes:
-        _emit_diag_once(
-            "akshare_spot_missing_codes",
-            f"实时指数涨跌幅缺失代码: {missing_codes} | 已获取: {sorted(pct_map.keys())}",
-            stderr=False,
-        )
-
-    return pct_map
-
-
-def _fetch_csi800_realtime_pct_akshare() -> Optional[float]:
-    """按 stock_zh_index_spot_sina 接口获取中证800实时涨跌幅。"""
-    fetch_started_at = time.monotonic()
-    _trace_diag("中证800抓取开始: api=stock_zh_index_spot_sina")
-    try:
-        import akshare as ak  # type: ignore
-    except Exception as exc:
-        _emit_diag_once(
-            "akshare_spot_stock_zh_index_spot_import_error",
-            f"AKShare导入失败，无法获取中证800实时涨跌幅 | {type(exc).__name__}: {exc}",
-        )
-        return None
-
-    getter_sina = getattr(ak, 'stock_zh_index_spot_sina', None)
-    if getter_sina is None:
-        _emit_diag_once(
-            "akshare_spot_stock_zh_index_spot_sina_missing",
-            "AKShare缺少 stock_zh_index_spot_sina 接口，无法按指定链路获取中证800实时行情",
-        )
-        return None
-
-    try:
-        with _fetch_network_context():
-            df = getter_sina()
-        row_count = 0 if df is None else int(len(df))
-        _trace_diag(f"中证800主接口返回: rows={row_count}")
-    except Exception as exc:
-        _emit_diag_once(
-            "akshare_spot_stock_zh_index_spot_sina_error",
-            f"AKShare实时接口调用失败: stock_zh_index_spot_sina | {type(exc).__name__}: {exc}",
-        )
-        return None
-
-    if df is None or df.empty:
-        _emit_diag_once(
-            "akshare_spot_stock_zh_index_spot_empty",
-            "AKShare stock_zh_index_spot_sina 返回空数据，无法提取中证800",
-        )
-        return None
-
-    code_col = next((col for col in ('代码', 'symbol', 'ts_code') if col in df.columns), None)
-    if code_col is None:
-        _emit_diag_once(
-            "akshare_spot_stock_zh_index_spot_code_col_missing",
-            f"AKShare stock_zh_index_spot_sina 缺少代码列，当前列: {list(df.columns)}",
-        )
-        return None
-
-    code_series = df[code_col].astype(str)
-    matched = df.loc[code_series.isin({'sh000906', '000906', '000906.SH'})]
-    if matched.empty:
-        _emit_diag_once(
-            "akshare_spot_stock_zh_index_spot_000906_missing",
-            "AKShare stock_zh_index_spot_sina 未找到中证800(000906)",
-            stderr=False,
-        )
-        return None
-
-    row = matched.iloc[0]
-    pct = _coerce_float(row.get('涨跌幅', row.get('pct_chg')))
-    if pct is None:
-        _emit_diag_once(
-            "akshare_spot_stock_zh_index_spot_pct_missing",
-            "AKShare stock_zh_index_spot_sina 命中000906但缺少涨跌幅字段",
-        )
-        return None
-
-    pct_sanitized = _sanitize_intraday_pct(pct, INTRADAY_INDEX_PCT_ABS_LIMIT)
-    if pct_sanitized is None:
-        _emit_diag_once(
-            "akshare_spot_stock_zh_index_spot_pct_invalid",
-            f"AKShare stock_zh_index_spot_sina 000906涨跌幅异常: {pct}",
-            stderr=False,
-        )
-    _trace_diag(
-        "中证800抓取结束: "
-        f"pct={pct_sanitized}, cost={time.monotonic() - fetch_started_at:.2f}s"
-    )
-    return pct_sanitized
-
 
 def _compute_holdings_intraday_pct(snapshot: Optional[dict]) -> Optional[float]:
     """计算当前持仓股票相对昨收的实时涨跌幅（不含现金）。"""

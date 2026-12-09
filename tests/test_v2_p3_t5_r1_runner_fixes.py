@@ -958,7 +958,7 @@ class TestRunsConfigNoSleeveKeys:
     def test_config_has_no_sleeve_keys(self):
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        spec = get_sleeve_spec("value")
+        spec = get_sleeve_spec("value", version="1")
         backtest = build_backtest_host_params(spec)
         for source_mode in ("cs_train_verify", "panel"):
             config = build_runs_batch_config(spec, backtest, source_mode)
@@ -1042,7 +1042,7 @@ class TestSpecSignalConsumption:
         """现役 value 规格（top_n=20）⇒ 与修复前逐位一致。"""
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        spec = get_sleeve_spec("value")
+        spec = get_sleeve_spec("value", version="1")
         assert spec.top_n == 20
         assert build_backtest_host_params(spec).bt_top_n == 20
 
@@ -1107,7 +1107,7 @@ class TestSpecSignalConsumption:
         from src.lazybull.v2.core.signal.ml_signal import MLSignal
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        assert resolve_signal_class(get_sleeve_spec("value").signal_impl) is MLSignal
+        assert resolve_signal_class(get_sleeve_spec("value", version="1").signal_impl) is MLSignal
 
 
 # ---------------------------------------------------------------------------

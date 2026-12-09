@@ -413,3 +413,117 @@ def summarize_ledger(ledger: pd.DataFrame, total_rows: int) -> Dict[str, object]
         "excluded_share": excluded / total_rows,
         "by_reason": by_reason,
     }
+
+
+IDENTITY = ["ind_code", "operation", "expires"]
+SELECTED = [
+    "ts_code",
+    "in_date",
+    "ind_code",
+    "source_updated_at",
+    "available_at",
+    "evidence",
+    "operation",
+    "selection_state",
+    "expires",
+]
+FINANCIAL_L1_CODES = {"480000", "490000"}
+FINANCIAL_L1_INDEXES = {"801780", "801790"}
+
+
+def market_close(day: str) -> pd.Timestamp:
+    return pd.to_datetime(day, format="%Y%m%d") + pd.Timedelta(hours=15)
+
+
+def normalize_events(raw: pd.DataFrame) -> pd.DataFrame:
+    """只规范字段与精度，所有版本保留给按日筛选。时间均为上海本地时间。"""
+    frame = raw.copy()
+    if "ts_code" not in frame:
+        frame["ts_code"] = frame["code6"].astype("str").str.zfill(6).map(infer_ts_code)
+    stamp = pd.to_datetime(frame["source_updated_at"], errors="coerce", format="mixed")
+    frame["source_updated_at"] = stamp
+    date = pd.to_datetime(frame["in_date"].astype("str"), errors="raise", format="mixed")
+    frame["in_date"] = date.dt.strftime("%Y%m%d")
+    frame["ind_code"] = frame["ind_code"].astype("str").str.zfill(6)
+    published = pd.to_datetime(frame.get("available_at", stamp), errors="coerce", format="mixed")
+    date_only = published.eq(published.dt.normalize())
+    if "date_only" in frame:
+        date_only = frame["date_only"].astype("boolean").fillna(date_only)
+    # 下一天零点后才有效。调用方只在开市日询问，所以自然推进到下一个开市日。
+    frame["available_at"] = published.mask(date_only, published + pd.Timedelta(days=1))
+    frame["revision_at"] = pd.to_datetime(
+        frame.get("revision_at", stamp), errors="coerce", format="mixed"
+    )
+    frame["evidence"] = frame.get("evidence", "maintenance")
+    frame["operation"] = frame.get("operation", "assign")
+    frame["expires"] = frame.get("expires", pd.NA)
+    frame["expires"] = frame["expires"].astype("str")
+    frame["priority"] = frame["evidence"].eq("direct").astype("int8")
+    return frame.dropna(subset=["ts_code", "in_date"])
+
+
+def latest_revisions(rows: pd.DataFrame) -> pd.DataFrame:
+    """同股同生效日先定修订，在同修订中采用直接证据，仍冲突则保持未知。"""
+    keys = ["ts_code", "in_date"]
+    rows = rows.copy()
+    revision = rows["revision_at"].fillna(
+        pd.Timestamp.min.as_unit("us") + pd.Timedelta(microseconds=1)
+    )
+    rows = rows.assign(_revision=revision)
+    latest = rows["_revision"].eq(rows.groupby(keys, sort=False)["_revision"].transform("max"))
+    rows = rows.loc[latest]
+    priority = rows["priority"].eq(rows.groupby(keys, sort=False)["priority"].transform("max"))
+    rows = rows.loc[priority].drop_duplicates([*keys, *IDENTITY], keep="last")
+    rows = rows.assign(selection_state="assigned")
+    rows.loc[rows.duplicated(keys, keep=False), "selection_state"] = "conflict"
+    return rows.drop_duplicates(keys, keep="last")
+
+
+def select_batch(events: pd.DataFrame, day: str) -> pd.DataFrame:
+    """从原始修订出发独立裁截时间，返回每股最新有效生效键。"""
+    visible = events["in_date"].le(day)
+    visible &= events["available_at"].le(market_close(day))
+    active = latest_revisions(events.loc[visible]).sort_values("in_date", kind="stable")
+    active = active.drop_duplicates("ts_code", keep="last").copy()
+    expired = active["expires"].notna() & active["expires"].astype("str").le(day)
+    ended = active["operation"].ne("assign") | expired
+    active.loc[ended & active["selection_state"].ne("conflict"), "selection_state"] = active.loc[
+        ended & active["selection_state"].ne("conflict"), "operation"
+    ].mask(expired, "expired")
+    return active[SELECTED]
+
+
+def named_view(active: pd.DataFrame, code_table: pd.DataFrame, codes: pd.Index) -> pd.DataFrame:
+    active = active.copy()
+    for column in ["ind_code", "in_date", "expires", "operation"]:
+        active[column] = active[column].astype("str")
+    for column in ["source_updated_at", "available_at"]:
+        active[column] = pd.to_datetime(active[column]).astype("datetime64[us]")
+    assigned = active["selection_state"].eq("assigned")
+    active.loc[~assigned, "ind_code"] = None
+    info = attach_code_names(assign_version(active, code_table), code_table)
+    info.loc[info["selection_state"].ne("assigned"), "sw_version"] = None
+    info = info.set_index("ts_code", verify_integrity=True).reindex(codes)
+    for column in ["sw_version", "l1_code", "l2_code"]:
+        info[column] = info[column].astype("str")
+    info["industry_known"] = info["ind_code"].notna()
+    unmapped = info["sw_version"].eq("UNMAPPED")
+    info["sw_industry_code"] = (info["sw_version"] + ":" + info["l2_code"]).mask(
+        unmapped,
+        "UNMAPPED:" + info["ind_code"],
+    )
+    info["sw_l1_code"] = (info["sw_version"] + ":" + info["l1_code"]).mask(unmapped)
+    info.loc[unmapped, ["l1_code", "l2_code"]] = None
+    info["l2_named_key"] = info["sw_industry_code"].where(info["l2_name"].notna())
+    finance = (
+        info["l1_code"].isin(FINANCIAL_L1_CODES)
+        | info["index_code"].astype("str").str.removesuffix(".SI").isin(FINANCIAL_L1_INDEXES)
+        | info["l1_name"].isin(["银行", "非银金融"])
+        | info["ind_code"].eq("440101")
+    )
+    info["industry_finance_state"] = "unresolved"
+    info.loc[info["l1_name"].notna(), "industry_finance_state"] = "non_financial"
+    info.loc[finance, "industry_finance_state"] = "financial"
+    info["evidence"] = info["evidence"].where(info["industry_known"], "none")
+    info["selection_state"] = info["selection_state"].fillna("no_visible_industry")
+    return info

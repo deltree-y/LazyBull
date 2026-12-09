@@ -49,6 +49,49 @@ def _load_module():
     return module
 
 
+def test_lcd_reads_reference_tables_from_account_data_share(monkeypatch):
+    module = _load_module()
+    stock = pd.DataFrame({"ts_code": ["000001.SZ"], "name": ["股票甲"]})
+    tables = {
+        "clean/trade_cal.parquet": pd.DataFrame({"is_open": [1], "cal_date": ["20261030"]}),
+        "raw/shenwan_industry.parquet": pd.DataFrame({
+            "ts_code": ["000001.SZ"], "sw_l1": ["一级"], "sw_l2": ["二级"], "sw_l3": ["三级"],
+        }),
+    }
+    monkeypatch.setattr(module, "_reference_reader", SimpleNamespace(read_parquet=tables.get))
+    assert module._get_stock_name_map() == {}
+    tables["clean/stock_basic.parquet"] = stock
+    assert module._get_stock_name_map() == {"000001": "股票甲"}
+    assert module._get_shenwan_levels_mapping()["000001.SZ"] == ("一级", "二级", "三级")
+    assert module._load_trade_dates() == ("20261030",)
+
+
+def test_long_running_lcd_refreshes_trade_calendar_after_year_end(monkeypatch):
+    module = _load_module()
+    old = pd.DataFrame({"cal_date": ["20261231"], "is_open": [1]})
+    extended = pd.DataFrame({
+        "cal_date": ["20261231", "20270101", "20270104"], "is_open": [1, 0, 1],
+    })
+    calls = []
+    feed = iter([old, None, extended])
+    def read_calendar(path, method):
+        calls.append(path)
+        return next(feed)
+
+    tick = [0.0]
+    monkeypatch.setattr(module, "_read_display_reference", read_calendar)
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: tick[0]))
+    dec, jan = datetime(2026, 12, 31, 16), datetime(2027, 1, 4, 16)
+    assert module._get_target_cycle_data_date(dec, allow_load=True) == "20261231"
+    assert module._is_trade_day(dec, allow_load=True)
+    assert module._get_target_cycle_data_date(jan, allow_load=True) == "20261231"
+    tick[0] += module.REFRESH_INTERVAL
+    assert module._is_trade_day(jan, allow_load=True)
+    assert module._get_target_cycle_data_date(jan) == "20270104"
+    assert not module._is_trade_day(datetime(2027, 1, 1))
+    assert calls == ["clean/trade_cal.parquet"] * 3
+
+
 def test_main_entrypoint_bootstraps_project_root_for_src_import(monkeypatch):
     pruned_path = []
     project_root_resolved = PROJECT_ROOT.resolve()
@@ -1452,30 +1495,19 @@ def test_fetch_realtime_holdings_snapshot_falls_back_to_daily_close_post_close(m
             )
 
     class DummyClient:
-        def __init__(self, verbose=False):
-            pass
+        def __init__(self, *, verbose, official_https):
+            assert official_https and not verbose
+
+        def get_daily(self, *, trade_date):
+            query_calls.append(("get_daily", None, trade_date))
+            return pd.DataFrame({
+                "ts_code": ["000001.SZ", "000002.SZ"], "trade_date": [trade_date] * 2,
+                "close": [11.0, 19.0], "pre_close": [10.5, 20.0], "pct_chg": [4.7619, -5.0],
+            })
 
         def query(self, api_name, **kwargs):
+            assert api_name == "index_daily"
             query_calls.append((api_name, kwargs.get("ts_code"), kwargs.get("trade_date")))
-            if api_name == "daily":
-                return pd.DataFrame(
-                    [
-                        {
-                            "ts_code": "000001.SZ",
-                            "trade_date": "20260407",
-                            "close": 11.0,
-                            "pre_close": 10.5,
-                            "pct_chg": 4.7619,
-                        },
-                        {
-                            "ts_code": "000002.SZ",
-                            "trade_date": "20260407",
-                            "close": 19.0,
-                            "pre_close": 20.0,
-                            "pct_chg": -5.0,
-                        }
-                    ]
-                )
             if kwargs.get("ts_code") == module.SHANGHAI_INDEX_CODE:
                 closes = [3000.0, 3030.0]
             elif kwargs.get("ts_code") == module.SHENZHEN_INDEX_CODE:
@@ -1511,7 +1543,7 @@ def test_fetch_realtime_holdings_snapshot_falls_back_to_daily_close_post_close(m
     assert round(snapshot["index_pct_map"][module.SHANGHAI_INDEX_CODE], 6) == 1.0
     assert round(snapshot["index_pct_map"][module.SHENZHEN_INDEX_CODE], 6) == 1.0
     assert round(snapshot["index_pct_map"][module.CSI800_INDEX_CODE], 6) == 2.0
-    assert query_calls.count(("daily", None, "20260407")) == 1
+    assert query_calls.count(("get_daily", None, "20260407")) == 1
 
 
 def test_fetch_realtime_holdings_snapshot_prefers_daily_snapshot_before_open(monkeypatch):
@@ -1813,6 +1845,74 @@ def test_remote_account_failure_does_not_become_empty_account(monkeypatch):
     monkeypatch.setattr(module, '_smb_reader', object())
     monkeypatch.setattr('src.lazybull.paper.PaperStorage', lambda **kwargs: storage)
     assert module._fetch_realtime_holdings_snapshot() is None
+
+
+def test_a20_lcd_reads_only_published_account_and_shows_capital(monkeypatch):
+    module = _load_module()
+    run = {"engine": "v2", "run_kind": "t1", "trade_date": "20261029",
+           "value_sleeve_version": "A2.0", "a20_model_asof": "20251231"}
+    files = {}
+    def read_json(key):
+        if key not in files:
+            raise FileNotFoundError(key)
+        return files[key]
+    reader = SimpleNamespace(read_json=read_json)
+    storage = SimpleNamespace(
+        load_config=lambda: {"initial_capital": 1_000_000, "value_sleeve_version": "A2.0"},
+        load_account_state=lambda: SimpleNamespace(positions={}, cash=1_000_000, last_update="20261029"),
+        load_all_nav=lambda: pd.DataFrame({"trade_date": ["20261029"]}),
+    )
+    monkeypatch.setattr(module, "_smb_reader", reader)
+    monkeypatch.setattr("src.lazybull.paper.PaperStorage", lambda **kwargs: storage)
+    with pytest.raises(ValueError, match="尚未发布"):
+        module._fetch_realtime_holdings_snapshot()
+    files["runs/t1_20261029.json"] = run
+    summary = module._build_realtime_portfolio_summary(module._fetch_realtime_holdings_snapshot())
+    assert summary["total_assets"] == 1_000_000
+    assert summary["a20_model_asof"] == "20251231"
+
+
+def test_a20_lcd_suspended_position_keeps_published_value(monkeypatch):
+    module = _load_module()
+    halted, active = "000001.SZ", "000002.SZ"
+    day = "20261029"
+    receipt = {"engine": "v2", "run_kind": "t1", "value_sleeve_version": "A2.0",
+               "a20_model_asof": "20251231", "trade_date": day, "nav": 2900.0,
+               "mark_prices": {halted: 13.0, active: 22.0}}
+    positions = {halted: SimpleNamespace(shares=100, buy_price=10.0),
+                 active: SimpleNamespace(shares=50, buy_price=20.0)}
+    storage = SimpleNamespace(
+        load_config=lambda: {"initial_capital": 2500.0, "value_sleeve_version": "A2.0",
+                             "account_start_date": day},
+        load_account_state=lambda: SimpleNamespace(positions=positions, cash=500.0, last_update=day),
+    )
+    reader = SimpleNamespace(read_json=lambda key: receipt)
+    client = SimpleNamespace(get_daily=lambda **kw: pd.DataFrame({
+        "ts_code": [active], "close": [22.0], "pre_close": [20.0]}))
+    monkeypatch.setattr(module, "_smb_reader", reader)
+    monkeypatch.setattr("src.lazybull.paper.PaperStorage", lambda **kw: storage)
+    monkeypatch.setattr("src.lazybull.data.tushare_client.TushareClient", lambda **kw: client)
+    monkeypatch.setattr(module, "_get_stock_name_map", dict)
+    monkeypatch.setattr(module, "_daily_index_changes", lambda *args: {})
+    monkeypatch.setattr(module, "_is_realtime_quote_window", lambda dt: False)
+    monkeypatch.setattr(module, "_should_prefer_daily_holdings_snapshot", lambda dt: True)
+    monkeypatch.setattr(module, "_get_target_cycle_data_date", lambda *args, **kw: day)
+    snapshot = module._fetch_realtime_holdings_snapshot()
+    summary = module._build_realtime_portfolio_summary(snapshot)
+    assert (summary["market_value"], summary["total_assets"]) == (2400.0, 2900.0)
+    ranks = module._build_stock_rankings(snapshot)
+    assert [row["code"] for row in ranks] == ["000001", "000002"]
+    assert [row["pnl_pct"] for row in ranks] == pytest.approx([30.0, 10.0])
+    receipt["nav"] = 2600.0
+    with pytest.raises(ValueError, match="发布金额不符"):
+        module._build_realtime_portfolio_summary(snapshot)
+    # 下一交易日有新行情的证券使用现价，继续停牌的证券仍按最后已知价。
+    live = pd.DataFrame([{"TS_CODE": active, "PRICE": 23.0, "PRE_CLOSE": 22.0}])
+    quotes = module._complete_live_position_quotes(snapshot, live).set_index("TS_CODE")
+    assert quotes["PRICE"].to_dict() == {active: 23.0, halted: 13.0}
+    next_daily = pd.DataFrame([{"ts_code": active, "close": 23.0, "pre_close": 22.0}])
+    next_quotes = module._daily_position_quotes(positions, next_daily, receipt, "20261030")
+    assert {row["TS_CODE"]: row["PRICE"] for row in next_quotes} == {active: 23.0, halted: 13.0}
 
 
 def test_empty_account_refresh_clears_old_rankings_and_updates_cache(monkeypatch):
@@ -2924,14 +3024,17 @@ def test_fetch_cycle_chart_data_uses_same_day_cache_when_target_available(monkey
         def load_rebalance_state(self):
             return {"last_rebalance_date": "20260401", "rebalance_freq": 5}
 
+        def load_config(self):
+            return {}
+
         def load_all_nav(self):
             return pd.DataFrame({
                 'trade_date': ['20260401', '20260407'], 'total_value': [6000.0, 6100.0]
             })
 
     class DummyClient:
-        def __init__(self, verbose=False):
-            pass
+        def __init__(self, *, verbose, official_https):
+            assert official_https and not verbose
 
         def query(self, api_name, **kwargs):
             query_calls.append((api_name, kwargs.get("ts_code")))
@@ -2984,6 +3087,9 @@ def test_fetch_cycle_chart_data_retries_until_target_trade_day_available(monkeyp
         def load_rebalance_state(self):
             return {"last_rebalance_date": "20260401", "rebalance_freq": 5}
 
+        def load_config(self):
+            return {}
+
         def load_all_nav(self):
             return pd.DataFrame({
                 'trade_date': ['20260401', '20260407', '20260408'],
@@ -2991,8 +3097,8 @@ def test_fetch_cycle_chart_data_retries_until_target_trade_day_available(monkeyp
             })
 
     class DummyClient:
-        def __init__(self, verbose=False):
-            pass
+        def __init__(self, *, verbose, official_https):
+            assert official_https and not verbose
 
         def query(self, api_name, **kwargs):
             fetch_round = query_call_count["value"] // 3
@@ -3051,6 +3157,9 @@ def test_fetch_cycle_chart_data_tolerates_string_nav_numbers(monkeypatch):
         def load_rebalance_state(self):
             return {"last_rebalance_date": "20260401", "rebalance_freq": "5"}
 
+        def load_config(self):
+            return {}
+
         def load_all_nav(self):
             return pd.DataFrame({
                 'trade_date': ['20260401', '20260407'],
@@ -3058,8 +3167,8 @@ def test_fetch_cycle_chart_data_tolerates_string_nav_numbers(monkeypatch):
             })
 
     class DummyClient:
-        def __init__(self, verbose=False):
-            pass
+        def __init__(self, *, verbose, official_https):
+            assert official_https and not verbose
 
         def query(self, api_name, **kwargs):
             if api_name == "index_daily":
@@ -3114,6 +3223,7 @@ def test_cycle_chart_uses_nav_when_flat_and_invalidates_after_revision(monkeypat
             'stagger_tranches': 4,
             'rebalance_freq': 20,
         },
+        load_config=lambda: {},
         load_all_nav=lambda: nav.copy(),
     )
     calls = []
@@ -3153,6 +3263,7 @@ def test_cycle_chart_without_nav_does_not_synthesize_holdings_history(monkeypatc
     module = _load_module()
     storage = SimpleNamespace(
         load_rebalance_state=lambda: {'last_rebalance_date': '20260901', 'rebalance_freq': 20},
+        load_config=lambda: {},
         load_all_nav=lambda: None,
     )
     monkeypatch.setattr('src.lazybull.paper.PaperStorage', lambda **kwargs: storage)

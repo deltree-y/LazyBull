@@ -2,6 +2,15 @@ from scripts.respi.lcd35._context import Optional, datetime, np, pd, Image, Imag
 from scripts.respi.lcd35.core import *  # noqa: F401,F403
 from scripts.respi.lcd35.core import (
     _coerce_float,
+    _get_cached_trade_date_set,
+    _get_cached_trade_dates,
+    _get_target_cycle_data_date,
+    _is_intraday_chart_window,
+    _is_intraday_trading_time,
+    _is_realtime_quote_window,
+    _is_trade_day,
+    _load_trade_date_set,
+    _load_trade_dates,
     _diag_lock,
     _diag_once_keys,
     _format_mmdd,
@@ -90,15 +99,6 @@ def _parse_intraday_point_time(trade_date: str, label: object) -> Optional[datet
         except ValueError:
             continue
     return None
-
-
-def _is_intraday_trading_time(point_time: datetime) -> bool:
-    """判断时间点是否落在 A 股实际盘中交易时段。"""
-    current_time = point_time.time()
-    return (
-        A_SHARE_MORNING_OPEN <= current_time <= A_SHARE_MORNING_CLOSE
-        or A_SHARE_AFTERNOON_OPEN <= current_time <= A_SHARE_AFTERNOON_CLOSE
-    )
 
 
 def _format_intraday_point_label(point_time: datetime) -> str:
@@ -863,127 +863,6 @@ def _load_intraday_chart(now: Optional[datetime] = None) -> Optional[dict]:
         return None
 
     return _normalize_intraday_chart(payload, trade_date=trade_date)
-
-
-_trade_date_set_cache: Optional[frozenset[str]] = None
-_trade_dates_cache: Optional[tuple[str, ...]] = None
-_trade_date_set_lock = threading.Lock()
-
-
-def _load_trade_dates() -> tuple[str, ...]:
-    """加载交易日列表并缓存，失败时返回空元组。"""
-    global _trade_date_set_cache, _trade_dates_cache
-
-    if _trade_dates_cache is not None:
-        return _trade_dates_cache
-
-    with _trade_date_set_lock:
-        if _trade_dates_cache is not None:
-            return _trade_dates_cache
-
-        result: tuple[str, ...] = ()
-        try:
-            from src.lazybull.data import DataLoader, Storage
-
-            loader = DataLoader(storage=Storage(root_path=get_data_root()))
-            trade_cal = loader.load_clean_trade_cal()
-            if trade_cal is not None and not trade_cal.empty:
-                result = tuple(
-                    trade_cal.loc[trade_cal['is_open'] == 1, 'cal_date']
-                    .astype(str)
-                    .sort_values()
-                    .tolist()
-                )
-        except Exception:
-            result = ()
-
-        _trade_dates_cache = result
-        _trade_date_set_cache = frozenset(result)
-        return _trade_dates_cache
-
-
-def _load_trade_date_set() -> frozenset[str]:
-    """加载交易日集合并缓存，失败时返回空集合。"""
-    if _trade_date_set_cache is not None:
-        return _trade_date_set_cache
-    return frozenset(_load_trade_dates())
-
-
-def _get_cached_trade_date_set() -> Optional[frozenset[str]]:
-    """返回已加载的交易日集合；若尚未加载则返回 None。"""
-    return _trade_date_set_cache
-
-
-def _get_cached_trade_dates() -> Optional[tuple[str, ...]]:
-    """返回已加载的交易日列表；若尚未加载则返回 None。"""
-    return _trade_dates_cache
-
-
-def _is_trade_day(now: Optional[datetime] = None, allow_load: bool = False) -> bool:
-    """判断当前日期是否为交易日。
-
-    默认不在显示线程首帧触发交易日历加载，避免与数据线程导入过程互相阻塞。
-    """
-    current_dt = now or datetime.now()
-    trade_dates = _load_trade_date_set() if allow_load else _get_cached_trade_date_set()
-    if trade_dates:
-        return current_dt.strftime("%Y%m%d") in trade_dates
-    return current_dt.weekday() < 5
-
-
-def _is_intraday_chart_window(now: Optional[datetime] = None) -> bool:
-    """判断是否处于盘中图显示窗口（交易日 9:30-15:00）。"""
-    current_dt = now or datetime.now()
-    if not _is_trade_day(current_dt):
-        return False
-    current_time = current_dt.time()
-    return INTRADAY_WINDOW_START <= current_time <= INTRADAY_WINDOW_END
-
-
-def _is_realtime_quote_window(now: Optional[datetime] = None) -> bool:
-    """判断当前是否处于可用实时行情窗口。"""
-    current_dt = now or datetime.now()
-    if not _is_trade_day(current_dt):
-        return False
-
-    current_time = current_dt.time()
-    return (
-        A_SHARE_MORNING_OPEN <= current_time <= A_SHARE_MORNING_CLOSE
-        or A_SHARE_AFTERNOON_OPEN <= current_time <= A_SHARE_AFTERNOON_CLOSE
-    )
-
-
-def _get_target_cycle_data_date(
-    now: Optional[datetime] = None,
-    allow_load: bool = False,
-) -> Optional[str]:
-    """返回当前应具备的最近一个交易日周期图数据日期。"""
-    current_dt = now or datetime.now()
-    today_str = current_dt.strftime("%Y%m%d")
-    trade_dates = _load_trade_dates() if allow_load else _get_cached_trade_dates()
-
-    if trade_dates:
-        if today_str in trade_dates:
-            today_index = trade_dates.index(today_str)
-            if current_dt.time() >= INTRADAY_WINDOW_END:
-                return today_str
-            if today_index > 0:
-                return trade_dates[today_index - 1]
-            return None
-        return next(
-            (trade_date for trade_date in reversed(trade_dates) if trade_date < today_str),
-            None,
-        )
-
-    if current_dt.weekday() >= 5:
-        days_back = current_dt.weekday() - 4
-        return (current_dt - timedelta(days=days_back)).strftime("%Y%m%d")
-
-    if current_dt.time() >= INTRADAY_WINDOW_END:
-        return today_str
-
-    prev_business_days = 3 if current_dt.weekday() == 0 else 1
-    return (current_dt - timedelta(days=prev_business_days)).strftime("%Y%m%d")
 
 
 def _select_chart_data(

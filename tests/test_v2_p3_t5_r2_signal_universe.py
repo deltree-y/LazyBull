@@ -161,7 +161,7 @@ def test_default_signal_disabled_does_not_read_universe(tmp_path, monkeypatch, s
 
 
 def test_t5_universe_config_uses_backtest_host_parameters():
-    spec = get_sleeve_spec("value")
+    spec = get_sleeve_spec("value", version="1")
     params = build_backtest_host_params(spec)
     assert _signal_universe_config_mapping() == {
         "exclude_st": params.bt_exclude_st,

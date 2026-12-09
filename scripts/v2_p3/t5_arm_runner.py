@@ -149,7 +149,7 @@ def build_arm_config_payload(
     else:
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        spec = get_sleeve_spec("value")
+        spec = get_sleeve_spec("value", version="1")
         source_mode = "panel" if arm == ARM_V2_PANEL else "cs_train_verify"
         payload["runs_batch_config"] = build_runs_batch_config(
             spec, build_backtest_host_params(spec), source_mode
@@ -166,7 +166,7 @@ def _build_arm_meta(
     if ctx.arm != ARM_LEGACY_CS_TRAIN:
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        spec = get_sleeve_spec("value")
+        spec = get_sleeve_spec("value", version="1")
         sleeve_identity = {"sleeve_id": spec.sleeve_id, "spec_version": spec.spec_version}
     return {
         "arm": ctx.arm,

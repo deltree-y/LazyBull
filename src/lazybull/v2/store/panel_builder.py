@@ -20,11 +20,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 import pandas as pd
 from loguru import logger
 
+from src.lazybull.data import DataLoader
 from src.lazybull.data.storage import Storage
 from src.lazybull.factors.availability import derive_availability_markers
 from src.lazybull.factors.top_inst import load_top_inst_lookup
@@ -588,3 +590,160 @@ class V2PanelBuilder:
                 f"panel 构建缺日 {len(missing)} 天（如 {missing[:5]}）；"
                 "旧 pipeline 逐日失败已吞（见上方 ERROR 日志），排查后可安全重跑（两阶段提交可重入）"
             )
+
+
+def _north_values(loader: DataLoader, calendar: list[str], day: str) -> dict[str, float]:
+    """完整交易日历是北向滚动、连续值及市场广播的分母。"""
+    from src.lazybull.factors.north_flow import build_north_flow_lookup_by_date
+
+    index = calendar.index(day)
+    dates = calendar[max(0, index - 85) : index + 1]
+    raw = loader.load_moneyflow_hsgt(dates[0], day)
+    if raw is None:
+        if day < "20141117" and (loader.storage.raw_path / "moneyflow_hsgt").is_dir():
+            return {}
+        raise FileNotFoundError(f"A2.0 缺北向历史窗口 {dates[0]} 至 {day}")
+    return build_north_flow_lookup_by_date(raw, [day], calendar_dates=dates).get(day, {})
+
+
+def _require_value_base_sources(root: Path, day: str) -> None:
+    from src.lazybull.data.market_history import day_path
+
+    for area in (
+        "clean/daily",
+        "clean/daily_basic",
+        "clean/moneyflow",
+        "raw/margin_detail",
+        "raw/cyq_perf",
+        "raw/top_list",
+    ):
+        if day_path(root, area, day).is_file():
+            continue
+        if area == "raw/cyq_perf" and day < "20180102" and (root / area).is_dir():
+            continue
+        raise FileNotFoundError(f"A2.0 {day} 缺 {area} 日分区")
+
+
+def _complete_sparse_margin(root: Path, day: str, base: pd.DataFrame) -> None:
+    """稀疏融资余额以同股实际报价计期，向前取足 21 条或追到开办日。"""
+    from src.lazybull.data.market_history import day_path, market_calendar
+    from src.lazybull.factors.margin import build_margin_lookup_by_date
+    import pyarrow.dataset as ds
+
+    changes = ["rzye_chg_5", "rzye_chg_20"]
+    missing = base.loc[base[changes].isna().any(axis=1), "ts_code"]
+    area = "raw/margin_detail"
+    current = pd.read_parquet(day_path(root, area, day), columns=["ts_code"])
+    counts = pd.Series(0, index=missing[missing.isin(current.ts_code)].unique(), dtype="int64")
+    start = min((root / "clean/daily").glob("????-??-??.parquet")).stem.replace("-", "")
+    days = [d for d in market_calendar(root) if max("20100331", start) <= d <= day]
+    pieces = []
+    for end in range(len(days), 0, -120):
+        needed = counts.index[counts.lt(21)]
+        if needed.empty:
+            break
+        paths = [day_path(root, area, d) for d in days[max(0, end - 120) : end]]
+        batch = (
+            ds.dataset(paths, format="parquet")
+            .to_table(
+                columns=["ts_code", "trade_date", "rzye"], filter=ds.field("ts_code").isin(needed)
+            )
+            .to_pandas()
+        )
+        if not batch.empty:
+            pieces.append(batch)
+            counts = counts.add(batch.ts_code.value_counts(), fill_value=0)
+    if pieces:
+        rows = build_margin_lookup_by_date(pd.concat(pieces, ignore_index=True), [day])[day]
+        source = rows.set_index("ts_code")
+        if not source.index.is_unique:
+            raise ValueError(f"融资明细 {day} 的同日证券键重复")
+        for column in changes:
+            base[column] = base[column].fillna(base.ts_code.map(source[column]))
+    base.attrs["margin_observations"] = "21_from_clean_market"
+
+
+def _save_value_base(base: pd.DataFrame, destination: Path) -> Path:
+    from uuid import uuid4
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        base.to_parquet(temporary, index=False)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return destination
+
+
+def build_value_base(data_root: str | Path, day: str) -> Path:
+    """捕获原特征构建器的推理行，在账户、训练及通用 cs_infer 之外落盘。"""
+    import json
+    import pyarrow.parquet as pq
+    from src.lazybull.data.market_history import market_calendar
+    from src.lazybull.factors.north_flow import NORTH_COLS
+    from src.lazybull.v2.common.model_schema import VALUE_FEATURE_CANDIDATES
+
+    root = Path(data_root)
+    destination = root / "features/a20_base" / f"{day}.parquet"
+    if destination.is_file():
+        schema = pq.read_schema(destination)
+        attrs = json.loads((schema.metadata or {}).get(b"PANDAS_ATTRS", b"{}"))
+        if (
+            "rzye_chg_20" not in schema.names
+            or attrs.get("margin_observations") == "21_from_clean_market"
+        ):
+            return destination
+        if "margin_observations" not in attrs:
+            existing = pd.read_parquet(destination)
+            _complete_sparse_margin(root, day, existing)
+            return _save_value_base(existing, destination)
+    calendar = market_calendar(root)
+    if day not in calendar:
+        raise ValueError(f"A2.0 基础截面日不在 SSE 开市日历 {day}")
+    _require_value_base_sources(root, day)
+    storage = Storage(root_path=str(root))
+    loader = DataLoader(storage)
+    north = _north_values(loader, calendar, day)
+    industry = loader.load_shenwan_industry()
+    if industry is None or industry.empty:
+        raise FileNotFoundError("A2.0 基础特征缺申万行业映射")
+    captured = []
+
+    def collect(frame: pd.DataFrame, stamp: str) -> None:
+        if stamp != day or frame.empty or not frame.trade_date.eq(day).all():
+            raise ValueError(f"A2.0 基础截面输出日期或行数无效 {day}")
+        if frame.ts_code.isna().any() or not frame.ts_code.is_unique:
+            raise ValueError(f"A2.0 基础截面证券键无效 {day}")
+        selected = [
+            c for c in frame if c in VALUE_FEATURE_CANDIDATES or c.endswith("_freshness_days")
+        ]
+        base = frame[["trade_date", "ts_code", *selected]].copy()
+        for column in NORTH_COLS:
+            base[column] = north.get(column, float("nan"))
+        captured.append(base)
+
+    build_features_data(
+        _CaptureStorage(root, collect),
+        loader,
+        LegacyFeatureBuilder(horizon=20, require_label=False),
+        day,
+        day,
+        force=True,
+        shenwan_industry=industry,
+        apply_industry_neutralization=True,
+        apply_size_neutralization=True,
+        enable_fundamental=True,
+        enable_alt=True,
+        enable_margin=True,
+        enable_cyq=True,
+        enable_fund=True,
+        enable_express=True,
+        enable_lhb=True,
+        enable_consensus=True,
+        enable_cashflow_quality=True,
+    )
+    if len(captured) != 1:
+        raise ValueError(f"A2.0 未取得 {day} 的完整基础截面")
+    _complete_sparse_margin(root, day, captured[0])
+    return _save_value_base(captured[0], destination)

@@ -14,6 +14,10 @@
 故变化量只在相隔两个季度的同口径报告期之间计算（0331↔0930、0630↔1231）。
 """
 
+from itertools import groupby
+from operator import itemgetter
+
+from .announcement_utils import date_only_availability
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -187,3 +191,60 @@ def _symbol_to_ts_code(symbol: str) -> str:
     elif s.startswith(("4", "8")):
         return f"{s}.BJ"
     return None
+
+
+def disclosed_quarter(raw: pd.DataFrame, calendar: tuple[str, ...]) -> pd.DataFrame:
+    """同季仅纳入已公告的基金，对同一基金的后续修订计算增量。"""
+    raw = raw.rename(columns={"ts_code": "fund"})
+    raw = raw.dropna(subset=["symbol", "fund", "end_date"])
+    raw["ts_code"] = raw.symbol.map({s: _symbol_to_ts_code(s) for s in raw.symbol.unique()})
+    raw = date_only_availability(raw.dropna(subset=["ts_code"]), calendar)
+    if raw.empty:
+        return pd.DataFrame()
+    if raw.end_date.nunique() != 1:
+        raise ValueError(f"基金持仓分区含多个报告期 {raw.end_date.unique()}")
+    group = ["ts_code", "fund"]
+    batch = raw.groupby([*group, "first_day", "ann_date"]).stk_float_ratio.agg(["first", "nunique"])
+    batch = batch.reset_index().drop_duplicates([*group, "first_day"], keep="last")
+    batch["conflict"] = batch["nunique"].gt(1).astype("int64")
+    known = batch["first"].where(batch.conflict.eq(0))
+    batch["amount"] = (known.fillna(0) * 100_000_000).round().astype("int64")
+    batch["valid"] = known.notna().astype("int64")
+    fields = ["amount", "valid", "conflict"]
+    batch[fields] -= batch.groupby(group)[fields].shift(fill_value=0)
+    batch["fund_count"] = (~batch.duplicated(group)).astype("int64")
+    updates = batch.groupby(["ts_code", "first_day"])
+    totals = updates[[*fields, "fund_count"]].sum().groupby(level=0).cumsum()
+    totals["ratio"] = (totals.amount / 100_000_000).where(
+        totals.valid.gt(0) & totals.conflict.eq(0)
+    )
+    totals["ann_date"] = updates.ann_date.max()
+    return (
+        totals[["fund_count", "ratio", "ann_date"]]
+        .reset_index()
+        .assign(end_date=raw.end_date.iat[0])
+    )
+
+
+def fund_events(all_events: pd.DataFrame) -> pd.DataFrame:
+    """对各季度已披露的汇总值，按可见的同口径基期计算变化量。"""
+    result_cols = ["ts_code", "first_day", "ann_date", *FUND_PORTFOLIO_COLS]
+    if all_events.empty:
+        return pd.DataFrame(columns=result_cols)
+    by = ["ts_code", "first_day", "end_date", "ann_date", "fund_count", "ratio"]
+    events = all_events.sort_values(by[:3], kind="stable")[by]
+    previous = {p: _prev_same_scope_end(p) for p in events.end_date.unique()}
+    rows = []
+    for code, company in groupby(events.itertuples(index=False, name=None), key=itemgetter(0)):
+        history = {}
+        latest = ""
+        for first_day, batch in groupby(company, key=itemgetter(1)):
+            for _, _, period, release, count, ratio in batch:
+                latest = max(period, latest)
+                history[period] = release, count, ratio
+            release, count, ratio = history[latest]
+            _, prior_count, prior_ratio = history.get(previous[latest], (None, np.nan, np.nan))
+            rows.append(
+                (code, first_day, release, ratio, ratio - prior_ratio, count, count - prior_count)
+            )
+    return pd.DataFrame(rows, columns=result_cols)

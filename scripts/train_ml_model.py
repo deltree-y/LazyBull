@@ -21,6 +21,8 @@ XGBoost 模型训练脚本
 
 import argparse
 import gc
+import json
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -69,12 +71,185 @@ except ImportError:
     sys.exit(1)
 import warnings
 
-# 匹配告警信息中的关键字符串，设置为 ignore
-warnings.filterwarnings("ignore", category=UserWarning, message=".*mismatched devices.*")
+def native_training_plan(data: Path, end_date: str, batch_id: str | None, spec) -> tuple:
+    """单次与 WF 共用配置的自然日截止、开市日历和成熟日上界。"""
+    from src.lazybull.v2.train.walk_forward.utils import resolve_deploy_train_window
+
+    cutoff = pd.to_datetime(end_date, format="%Y%m%d").strftime("%Y%m%d")
+    batch = batch_id or f"value_{cutoff}"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", batch):
+        raise ValueError(f"批次编号不合法 {batch}")
+    cal = pd.read_parquet(
+        data / "raw/trade_cal.parquet", columns=["exchange", "cal_date", "is_open"]
+    )
+    cal = cal.loc[cal.exchange.eq("SSE") & cal.cal_date.le(cutoff)].sort_values("cal_date")
+    if cal.cal_date.duplicated().any() or cutoff not in set(cal.cal_date):
+        raise ValueError(f"交易日历未完整覆盖 {cutoff}")
+    dates = list(cal.loc[cal.is_open.eq(1), "cal_date"])
+    if len(dates) <= 21:
+        raise ValueError(f"截至 {cutoff} 的日历不足以提供成熟训练标签")
+    start, _ = resolve_deploy_train_window(cal, cutoff, spec.train_window_months // 12)
+    plan = dict(
+        sleeve_id=spec.sleeve_id,
+        spec_version=spec.spec_version,
+        strategy=spec.research_version,
+        clock=spec.industry_clock,
+        requested_cutoff=cutoff,
+        last_open_day=dates[-1],
+        batch=batch,
+        deploy_start=start,
+        deploy_asof=cutoff,
+        latest_mature_signal=dates[-22],
+    )
+    return cal, dates, plan
+
+
+class NativeTrainingBatch:
+    """两个 CLI 的宿主接线；训练器只依赖装配完成的日面板与证券域。"""
+
+    def __init__(self, data: Path, out: Path, dates: list[str], spec, cutoff: str) -> None:
+        from src.lazybull.factors.hierarchical_industry_neutralization import hierarchical_demean
+        from src.lazybull.universe.domains import domain_market_whitelist
+        from src.lazybull.v2.common.model_registry import ModelRegistry as V2Registry
+        from src.lazybull.v2.store.data_store import PanelDataStore
+        from src.lazybull.v2.train.trainer import V2Trainer
+        from src.lazybull.v2.train.value_frames import ValueTrainingFrames
+
+        self.cutoff = cutoff
+        self.deployed = out / "deploy/registry"
+        self.registry = V2Registry(str(out / "models/stock_selection"))
+        self.storage = Storage(root_path=str(data))
+        self.loader = DataLoader(self.storage)
+        self.store = PanelDataStore(data)
+        self.frames = ValueTrainingFrames(
+            data,
+            out / "inputs",
+            dates,
+            spec.feature_columns,
+            self.store.load_value_inputs,
+            hierarchical_demean,
+            version=spec.research_version,
+            industry_clock=spec.industry_clock,
+            macd_start=spec.macd_start,
+        )
+        self.markets = tuple(domain_market_whitelist(spec.domain))
+        basic = self.loader.load_clean_stock_basic()
+        if basic is None:
+            raise FileNotFoundError(f"缺少主板证券域原件 {data / 'clean/stock_basic.parquet'}")
+        self.identity = (spec.sleeve_id, spec.spec_version)
+        self.trainer = V2Trainer(
+            registry=self.registry,
+            main_board_codes=set(basic.loc[basic.market.isin(self.markets), "ts_code"]),
+            sleeve_identity=self.identity,
+            value_frames=self.frames,
+        )
+        if self.deployed.exists():
+            from src.lazybull.v2.common.model_registry import verify_model_manifest
+
+            self.publish(verify_model_manifest(self.deployed)["version"], cutoff)
+
+    def publish(self, version: int, asof: str) -> Path:
+        from src.lazybull.v2.common.model_registry import publish_version
+
+        source = self.registry.models_dir
+        path = self.deployed if asof == self.cutoff else source / "published" / f"v{version}"
+        return publish_version(source, path, version, asof)
+
+
+def run_v2_training(
+    args: argparse.Namespace,
+    project: Path | None = None,
+    *,
+    data_root: Path | None = None,
+) -> Path | dict:
+    from src.lazybull.v2.sleeves import get_sleeve_spec
+    from src.lazybull.v2.train.value_frames import quote_path
+    from src.lazybull.v2.train.walk_forward.data_state import (
+        collect_environment_identity,
+        training_batch,
+        verify_consumed_file_identities,
+        write_batch_record,
+    )
+    from src.lazybull.v2.train.walk_forward.deploy_training import train_deployment_model
+    from src.lazybull.v2.train.walk_forward.identity_collect import dedup_identity_records
+    from src.lazybull.v2.store.store_identity import file_identity
+
+    data = Path(data_root if data_root is not None else get_data_root()).resolve()
+    spec = get_sleeve_spec("value")
+    cal, dates, plan = native_training_plan(data, args.end_date, args.batch_id, spec)
+    if args.start_date is not None:
+        start = pd.to_datetime(args.start_date, format="%Y%m%d").strftime("%Y%m%d")
+        if not cal.cal_date.min() <= start <= dates[-1]:
+            raise ValueError(f"训练开始日超出已知交易日历 {start}")
+        plan["deploy_start"] = next(day for day in dates if day >= start)
+    missing = [d for d in dates if d >= plan["deploy_start"] and not quote_path(data, d).is_file()]
+    plan["missing_clean_daily"] = missing
+    if args.plan_only:
+        print(json.dumps(plan, indent=2, ensure_ascii=False))
+        return plan
+    if missing:
+        raise FileNotFoundError(f"缺少必需行情分区 {missing[:10]}")
+    out = data / "models/stock_selection/v2" / plan["batch"]
+    with training_batch(out, plan, project or project_root, data) as complete:
+        if not complete:
+            native = NativeTrainingBatch(data, out, dates, spec, plan["deploy_asof"])
+            if not native.deployed.exists():
+                version = train_deployment_model(
+                    native.trainer,
+                    spec.build_model_config(),
+                    native.store,
+                    cal,
+                    native.cutoff,
+                    start=plan["deploy_start"],
+                )
+                native.publish(version, native.cutoff)
+            paths = [data / "raw/trade_cal.parquet", data / "clean/stock_basic.parquet"]
+            paths.extend(quote_path(data, d) for d in dates if d >= plan["deploy_start"])
+            files = dedup_identity_records(
+                [
+                    *native.frames.consumed_files(),
+                    *native.store.consumed_files,
+                    *(file_identity(path, base_dir=data) for path in paths),
+                ]
+            )
+            verify_consumed_file_identities(files, base_dir=data)
+            write_batch_record(
+                out / "data_state.json",
+                {
+                    "input_files": files,
+                    "asof": native.cutoff,
+                    "environment_identity": collect_environment_identity(),
+                },
+            )
+    return out / "deploy/registry"
+
+
+def _run_v2_cli() -> bool:
+    selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    selector.add_argument("--engine", choices=["v2"])
+    selected, _ = selector.parse_known_args()
+    if selected.engine == "v2":
+        parser = argparse.ArgumentParser(description="v2 当前价值袖单次训练与模型发布")
+        parser.add_argument("--engine", required=True, choices=["v2"])
+        parser.add_argument("--end-date", required=True)
+        parser.add_argument("--start-date", help="训练窗口起点，默认按当前袖规格回溯")
+        parser.add_argument("--batch-id")
+        parser.add_argument("--plan-only", action="store_true")
+        args = parser.parse_args()
+        path = run_v2_training(args)
+        if not args.plan_only:
+            print(f"v2 价值袖部署候选已登记 {path}")
+        return True
+    if {"-h", "--help"}.intersection(sys.argv[1:]):
+        print("现行 v2 价值袖的单次训练参数请见 --engine v2 --help。")
+    warnings.filterwarnings("ignore", category=UserWarning, message=".*mismatched devices.*")
+    return False
 
 
 def main():
     """主函数"""
+    if _run_v2_cli():
+        return
     parser = argparse.ArgumentParser(description="训练 XGBoost 模型")
 
     # 数据参数
@@ -437,8 +612,7 @@ def main():
     args = parser.parse_args()
 
     # 如果指定了 --label，则覆盖 --label-column
-    if args.label is not None:
-        args.label_column = args.label
+    args.label_column = args.label or args.label_column
     if not 0.0 <= args.neutral_label_blend_weight <= 1.0:
         parser.error("--neutral-label-blend-weight 必须在 0~1 之间")
     if args.neutral_label_blend_weight > 0 and args.task != "regression":

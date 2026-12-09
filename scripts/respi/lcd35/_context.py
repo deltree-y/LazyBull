@@ -38,6 +38,7 @@ from scripts.respi.set_backlight import update_pwm_backlight_state as _update_pw
 
 # ---------- SMB 远端读取器初始化 ----------
 _smb_reader = None
+_reference_reader = None
 _paper_remote_url = get_paper_remote()
 if _paper_remote_url:
     try:
@@ -52,14 +53,31 @@ if _paper_remote_url:
             username=_smb_user,
             password=_smb_pass,
         )
-        _user_display = _smb_user if _smb_user else "guest"
+        if _smb_params["path"]:
+            _reference_reader = SMBFileReader(
+                host=_smb_params["host"], share=_smb_params["share"],
+                path_prefix=_smb_params["path"].rpartition("/")[0],
+                username=_smb_user, password=_smb_pass,
+            )
         print(
             f"[LCD35] SMB 远端读取器已初始化: "
             f"host={_smb_params['host']}, share={_smb_params['share']}, "
-            f"user={_user_display}, path={_smb_params['path']}"
+            f"path={_smb_params['path']}"
         )
     except Exception as _smb_init_exc:
         print(f"[LCD35] SMB 远端读取器初始化失败: {_smb_init_exc}")
         _smb_reader = None
 else:
     print("[LCD35] 未配置 paper_remote，使用本地 paper 数据")
+
+
+def _read_display_reference(relative_path: str, loader_method: str) -> Optional[pd.DataFrame]:
+    """读取与账户同一数据根的参考表，兼容仅共享账户而在设备保存参考表的部署。"""
+    if _reference_reader is not None:
+        frame = _reference_reader.read_parquet(relative_path)
+        if frame is not None and not frame.empty:
+            return frame
+    from src.lazybull.data import DataLoader, Storage
+
+    loader = DataLoader(storage=Storage(root_path=get_data_root()))
+    return getattr(loader, loader_method)()

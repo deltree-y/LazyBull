@@ -16,11 +16,15 @@ P3-T2 整移登记（原 `ml/model_registry.py`，双源并存至 v2 切换）�
   `v2/common/cost.py:11` 先例，去除节点 P4 展平）。
 """
 
+import hashlib
 import json
+import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from shutil import copyfile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from typing import Any, Dict, List, Optional
 
 import joblib
 from loguru import logger
@@ -29,13 +33,119 @@ from src.lazybull.common.config import get_models_root
 from src.lazybull.v2.common.model_schema import (
     CASHFLOW_QUALITY_SCHEMA_VERSION,
     DIVIDEND_POLICY_SCHEMA_VERSION,
+    VALUE_FEATURE_CANDIDATES,
     cashflow_quality_live_columns,
     read_cashflow_quality_schema_version,
     read_dividend_policy_schema_version,
 )
+from src.lazybull.v2.common.types import TradeDate
 from src.lazybull.v2.common.xgboost_compat import (
     suppress_xgboost_pickle_warning as _suppress_xgboost_pickle_warning,
 )
+
+MODEL_MANIFEST = "a20_model.json"
+
+
+def model_file_digest(path: Path) -> str:
+    """读取完整文件的 SHA-256。"""
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def _identity(registry: Path, version: int, asof: str) -> dict[str, Any]:
+    if type(version) is not int or version < 1 or str(TradeDate.from_str(asof)) != asof:
+        raise ValueError(f"A2.0 注册版本或截止日无效 {version} {asof}")
+    meta_name = f"v{version}_metadata.json"
+    meta = json.loads((registry / meta_name).read_text(encoding="utf-8"))
+    weights, fields = f"v{version}_model.joblib", f"v{version}_features.json"
+    if (meta["version"], meta["model_file"], meta["features_file"]) != (version, weights, fields):
+        raise ValueError(f"A2.0 注册元数据与版本不一致 {registry} v{version}")
+    params = meta["train_params"]
+    source = params.get("shared_input", {})
+    if (params.get("research_version", "A2.0"), source.get("arm", "full")) != ("A2.0", "full"):
+        raise ValueError(f"模型登记了其他价值袖版本或配方 {registry}")
+    if source.get("clock") != "maintenance" or source.get("asof") != asof:
+        raise ValueError(f"A2.0 行业时钟或数据截止日不符 {registry} {asof}")
+    columns = json.loads((registry / fields).read_text(encoding="utf-8"))
+    if len(columns) != meta["feature_count"] or len(columns) != len(set(columns)):
+        raise ValueError(f"A2.0 特征清单与注册数量不符 {registry}")
+    pairs = {c for c in VALUE_FEATURE_CANDIDATES if c.endswith("_sz")}
+    required = pairs | {c[:-3] for c in pairs}
+    if required.difference(columns) or columns != [
+        c for c in VALUE_FEATURE_CANDIDATES if c in columns
+    ]:
+        raise ValueError("A2.0 列序或 37 对行业及市值分组列不符合完整输入配方")
+    return {
+        "value_sleeve_version": "A2.0",
+        "asof": asof,
+        "version": version,
+        "files": {
+            name: model_file_digest(registry / name) for name in (meta_name, fields, weights)
+        },
+    }
+
+
+def write_model_manifest(registry: Path, version: int, asof: str) -> Path:
+    """训练已完成时固化发布收据；相同模型可重试，已有收据须一致。"""
+    identity = _identity(registry, version, asof)
+    path = registry / MODEL_MANIFEST
+    if path.exists():
+        if json.loads(path.read_text(encoding="utf-8")) != identity:
+            raise ValueError(f"A2.0 发布收据已存在且内容不同 {path}")
+        return path
+    with NamedTemporaryFile("w", encoding="utf-8", dir=registry, delete=False) as out:
+        json.dump(identity, out, ensure_ascii=False, indent=2)
+    temp = Path(out.name)
+    try:
+        try:
+            os.link(temp, path)
+        except FileExistsError:
+            if json.loads(path.read_text(encoding="utf-8")) != identity:
+                raise ValueError(f"A2.0 并发发布时收据发生变化 {path}") from None
+    finally:
+        temp.unlink(missing_ok=True)
+    return path
+
+
+def verify_model_manifest(registry: Path) -> dict[str, Any]:
+    """反序列化前校验注册元数据、有序特征及权重文件。"""
+    record = json.loads((registry / MODEL_MANIFEST).read_text(encoding="utf-8"))
+    if _identity(registry, record["version"], record["asof"]) != record:
+        raise ValueError(f"模型发布收据或文件摘要不符 {registry}")
+    return record
+
+
+def publish_registry(source: Path, parent: Path) -> Path:
+    """按截止日发布已校验的模型文件；同一截止日的权重一经发布即固定。"""
+    record = verify_model_manifest(source)
+    return _publish_record(source, parent / record["asof"], record)
+
+
+def publish_version(source: Path, target: Path, version: int, asof: str) -> Path:
+    """从既有注册表原子发布指定版本，重试时复核三件套完整身份。"""
+    return _publish_record(source, target, _identity(source, version, asof))
+
+
+def _publish_record(source: Path, target: Path, record: dict) -> Path:
+    parent = target.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        with TemporaryDirectory(dir=parent) as temporary:
+            staging = Path(temporary) / "registry"
+            staging.mkdir()
+            for name in record["files"]:
+                copyfile(source / name, staging / name)
+            write_model_manifest(staging, record["version"], record["asof"])
+            if verify_model_manifest(staging) != record:
+                raise ValueError(f"复制期间源模型发生变化 {source}")
+            try:
+                staging.rename(target)
+            except OSError:
+                if not target.is_dir():
+                    raise
+    if verify_model_manifest(target) != record:
+        raise ValueError(f"已有同截止日模型身份与输入不同 {target}")
+    return target
 
 
 def _load_xgboost_native(file_path: str, model_type: str):

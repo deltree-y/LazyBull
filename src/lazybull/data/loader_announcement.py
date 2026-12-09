@@ -9,7 +9,11 @@
   - block_trade : 日分区（trade_date），对齐 margin_detail
 """
 
-from typing import Optional
+from bisect import bisect_left
+from collections.abc import Callable
+from functools import lru_cache
+from pathlib import Path
+from typing import Optional, TypeVar
 
 import pandas as pd
 
@@ -114,3 +118,38 @@ class AnnouncementRiskLoaderMixin:
         if "trade_date" in df.columns:
             df["trade_date"] = normalize_series_to_yyyymmdd(df["trade_date"])
         return df
+
+
+def load_report_versions(root: Path, family: str, fields: list[str]) -> pd.DataFrame:
+    """合并结构化财报原始分区，同日修订由上层按公告版本选择。"""
+    paths = sorted((root / "raw" / family).glob("*.parquet"))
+    if not paths:
+        raise FileNotFoundError(f"缺结构化报表原件 {root / 'raw' / family}")
+    return pd.concat([pd.read_parquet(path, columns=fields) for path in paths], ignore_index=True)
+
+
+_ReportState = TypeVar("_ReportState")
+
+
+def report_state_by_observation(
+    root: Path, family: str, fields: list[str], prepare: Callable[[pd.DataFrame], _ReportState]
+) -> Callable[[str], _ReportState]:
+    """首次见证的旧版仅进入观察日之后的信号。官方披露日期继续参与报告期与年龄计算。"""
+    folder = root / "raw" / family / "observed_revisions"
+    days = sorted(p.name for p in folder.glob("[0-9]" * 8) if p.is_dir())
+
+    @lru_cache(maxsize=1)
+    def snapshot(count: int) -> _ReportState:
+        parts = [load_report_versions(root, family, fields)]
+        for observed in days[:count]:
+            for path in sorted((folder / observed).glob("*.parquet")):
+                parts.append(pd.read_parquet(path, columns=fields))
+        if len(parts) == 1:
+            return prepare(parts[0])
+        # 同一个供应商版本可以在多次复查中出现；同批相异版本仍交给原修订规则。
+        return prepare(pd.concat(parts, ignore_index=True).drop_duplicates(ignore_index=True))
+
+    def at(day: str) -> _ReportState:
+        return snapshot(bisect_left(days, day))
+
+    return at

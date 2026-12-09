@@ -107,6 +107,7 @@ from loguru import logger
 # 只读过渡依赖（E4 登记在册）：旧数据面 DataLoader 仅用于 clean/daily 行情
 # 窗口与 cs_infer 只读冒烟对照；v2/store 只读消费（构建语义禁动）。
 from src.lazybull.data import DataLoader
+from src.lazybull.data.market_history import PRICE_LOOKBACK_DAYS
 from src.lazybull.v2.common.freshness import (
     EVENT_FRESHNESS_TO_VALUE_COLUMNS,
     FRESHNESS_STRATEGY_STATE_KEEP_EVENT_DECAY,
@@ -167,7 +168,6 @@ __all__ = [
 #: 特征窗口交易日数（含当日）：取 N≈10 以覆盖补齐路径的 D-1 需求
 FEATURE_LOOKBACK_DAYS = 10
 #: 行情窗口交易日数（含当日）：覆盖波动率 / Kelly 窗口
-PRICE_LOOKBACK_DAYS = 250
 #: 行数带基准窗口（近 N 个交易日 panel 日行数中位数，含当日）
 ROW_BAND_WINDOW = 20
 #: 行数带下界系数（当日行数 >= 中位数 × 0.9）
@@ -936,6 +936,61 @@ def _log_readiness(report: ReadinessReport) -> None:
 # ---------------------------------------------------------------------------
 
 
+def require_market_close(day: str, now: pd.Timestamp) -> None:
+    """上交所当日 15:00 收盘之后才能发布实时候选及指令。"""
+
+    close = pd.Timestamp(day, tz="Asia/Shanghai") + pd.Timedelta(hours=15)
+    if now < close:
+        raise ValueError(f"A2.0 信号日 {day} 尚未到上海时间 15:00 收盘")
+
+
+def _assemble_ranked_day(
+    day: str,
+    store: PanelDataStore,
+    model: Any,
+    frames: dict[str, pd.DataFrame],
+    price: pd.DataFrame,
+    sell_price: str | None,
+    live: bool,
+) -> DailyAssembly:
+    """按发布模型的时点资格准备日榜，缺源与模型合法空榜分别记账。"""
+    if day <= model.model_asof:
+        raise ValueError(f"A2.0 信号日 {day} 必须晚于训练截止日 {model.model_asof}")
+    if live:
+        require_market_close(day, pd.Timestamp.now(tz="Asia/Shanghai"))
+    gaps = _check_price_today(price, day, sell_price)
+    rows, missing_rates = 0, {}
+    note = "A2.0 结构化资格与模型输入"
+    if not gaps:
+        try:
+            inputs = store.load_value_inputs(day, model.input_columns)
+            rows = len(inputs)
+            missing_rates = inputs[model.feature_columns].isna().mean().to_dict() if rows else {}
+            board = model.rank(day, inputs)[["trade_date", "ts_code", "score"]]
+            frames[day] = board
+            note += f"，合格 {rows}，入榜 {len(board)}"
+        except FileNotFoundError as exc:
+            gaps.append(f"A2.0 当日资料缺失（{day}）：{exc}")
+    readiness = ReadinessReport(
+        date=day,
+        ok=not gaps,
+        gaps=gaps,
+        row_count=rows,
+        row_count_band=(float("nan"), float("nan")),
+        column_missing_rates=missing_rates,
+        uncovered_columns=[],
+        derived_family_note=note,
+        coverage_members=[
+            {"model_version": model.model_version, "a20_model_sha256": model.model_sha256}
+        ],
+        rate_denominator="A2.0 当日合资格股票",
+        n_rows_used=rows,
+        n_rows_total=rows,
+    )
+    _log_readiness(readiness)
+    return DailyAssembly(day, frames, price, readiness)
+
+
 def assemble_daily_data(
     date: str,
     store: PanelDataStore,
@@ -953,6 +1008,9 @@ def assemble_daily_data(
     coverage_members: Sequence[CoverageMember] | None = None,
     coverage_domain_codes: AbstractSet[str] | None = None,
     coverage_rate_history: Mapping[str, Mapping[str, float]] | None = None,
+    published_signal: Any | None = None,
+    previous_boards: dict[str, pd.DataFrame] | None = None,
+    live: bool = False,
 ) -> DailyAssembly:
     """组装当日驱动数据并执行量化就绪门（D4 六条；口径见模块 docstring）。
 
@@ -1001,6 +1059,10 @@ def assemble_daily_data(
     date_str, calendar = _normalize_inputs(date, trading_dates)
     if not feature_columns:
         raise ValueError("feature_columns 不能为空（模型列集是就绪门第 3/4 条的判定基准）")
+    price_data = _load_price_window(loader, calendar, date_str, price_lookback_days)
+    if published_signal is not None:
+        return _assemble_ranked_day(date_str, store, published_signal, dict(previous_boards or {}),
+                                    price_data, sell_price_type, live)
     registered = set(store.manifest.snapshot()["columns"])
     classification = _classify_columns(feature_columns, registered)
     freshness_required = _required_freshness_columns(
@@ -1014,7 +1076,6 @@ def assemble_daily_data(
     day_counts = {day: len(frame) for day, frame in all_days.items()}
     keep = set(_window_dates(calendar, date_str, feature_lookback_days))
     features_by_date = {day: frame for day, frame in all_days.items() if day in keep}
-    price_data = _load_price_window(loader, calendar, date_str, price_lookback_days)
     # freshness 回退值必须进入最终模型输入，而非仅用于“别处存在”的就绪放行。
     cs_infer_columns: frozenset[str] = frozenset()
     if freshness_required:

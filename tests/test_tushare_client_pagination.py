@@ -9,6 +9,7 @@
 from unittest.mock import Mock
 
 import pandas as pd
+import pytest
 
 from src.lazybull.data import TushareClient
 
@@ -39,23 +40,23 @@ def _page(n: int, start: int = 0) -> pd.DataFrame:
 
 def test_get_daily_full_market_pagination():
     """daily 全市场查询自动分页（堵住 daily 自身截断源头，审计问题2）。"""
-    client = _make_client([_page(6000), _page(2, 6000)])
+    client = _make_client([_page(6000), _page(2, 6000), _page(0)])
 
     result = client.get_daily(trade_date="20250121")
 
     assert len(result) == 6002
-    assert client.query.call_count == 2
+    assert client.query.call_count == 3
     assert client.query.call_args_list[1].kwargs["offset"] == 6000
 
 
 def test_get_daily_basic_full_market_pagination():
     """全市场查询超过单次上限时自动翻页拼接。"""
-    client = _make_client([_page(6000), _page(2, 6000)])
+    client = _make_client([_page(6000), _page(2, 6000), _page(0)])
 
     result = client.get_daily_basic(trade_date="20250121")
 
     assert len(result) == 6002
-    assert client.query.call_count == 2
+    assert client.query.call_count == 3
     # 第二次查询应带上 offset 继续翻页
     assert client.query.call_args_list[1].kwargs["offset"] == 6000
     assert client.query.call_args_list[1].kwargs["limit"] == 6000
@@ -63,29 +64,27 @@ def test_get_daily_basic_full_market_pagination():
 
 def test_get_moneyflow_full_market_pagination():
     """moneyflow 全市场查询自动分页。"""
-    client = _make_client([_page(6000), _page(1, 6000)])
+    client = _make_client([_page(6000), _page(1, 6000), _page(0)])
 
     result = client.get_moneyflow(trade_date="20250121")
 
     assert len(result) == 6001
-    assert client.query.call_count == 2
+    assert client.query.call_count == 3
 
 
 def test_get_stk_limit_full_market_pagination():
     """stk_limit 含指数超 6000 上限，全市场查询自动分页。"""
-    client = _make_client([_page(6000), _page(3, 6000)])
+    client = _make_client([_page(6000), _page(3, 6000), _page(0)])
 
     result = client.get_stk_limit(trade_date="20250121")
 
     assert len(result) == 6003
-    assert client.query.call_count == 2
+    assert client.query.call_count == 3
 
 
 def test_get_daily_basic_single_stock_no_pagination():
     """指定 ts_code 的单股查询不翻页，保持原路径（不传 limit/offset）。"""
-    client = _make_client(
-        pd.DataFrame({"ts_code": ["000001.SZ"], "trade_date": ["20250121"]})
-    )
+    client = _make_client(pd.DataFrame({"ts_code": ["000001.SZ"], "trade_date": ["20250121"]}))
 
     result = client.get_daily_basic(ts_code="000001.SZ", trade_date="20250121")
 
@@ -102,3 +101,21 @@ def test_get_daily_basic_full_market_empty():
     result = client.get_daily_basic(trade_date="20250121")
 
     assert result.empty
+
+
+def test_short_pages_advance_by_actual_size_and_deduplicate_complete_rows():
+    first = _page(2)
+    second = _page(3, 1)
+    client = _make_client([first, second, _page(0)])
+    result = client.get_daily(trade_date="20250121")
+    assert [item.kwargs["offset"] for item in client.query.call_args_list] == [0, 2, 5]
+    assert list(result.ts_code) == ["s0", "s1", "s2", "s3"]
+
+
+def test_repeated_page_and_unfinished_scan_raise():
+    client = _make_client([_page(1), _page(1)])
+    with pytest.raises(ValueError, match="没有进展"):
+        client.get_daily(trade_date="20250121")
+    client = _make_client([_page(1)])
+    with pytest.raises(ValueError, match="空尾页"):
+        client._query_with_pagination("daily", max_pages=1)

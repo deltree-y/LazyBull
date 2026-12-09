@@ -57,6 +57,7 @@ from src.lazybull.v2.hosts.paper.config_adapter import (
     ENGINE_V2,
     PaperHostError,
     load_paper_config,
+    prepare_a20_config,
     resolve_engine,
     resolve_model_version,
     to_engine_kwargs,
@@ -451,6 +452,15 @@ def format_host_model_info(host: PaperHost, *, models_dir: Optional[str] = None)
     resolution = getattr(host, "resolved_model_versions", None)
     if resolution is None:
         resolution = _resolution_from_config(host.trading_config)
+    if resolution.get("value_sleeve_version") == "A2.0":
+        model = host.signal
+        return (
+            f"当前模型 A2.0 / maintenance / full，版本 {model.model_version}\n"
+            f"训练截止日 {model.model_asof}，{len(model.feature_columns)} 个输入列\n"
+            f"集成种子 42、61、82，前 20 名，半 Kelly，两批调仓\n"
+            f"模型 SHA-256 {model.model_sha256}"
+        )
+
     version = resolution.get("model_version")
     if version is None:
         return "宿主模型版本未解析（非 create_paper_host 装配或配置缺失），无法展示模型信息"
@@ -484,6 +494,27 @@ def format_host_model_info(host: PaperHost, *, models_dir: Optional[str] = None)
     if len(text) > MODEL_INFO_TEXT_MAX_CHARS:
         text = text[: MODEL_INFO_TEXT_MAX_CHARS - 30] + "\n...(内容过长已截断)"
     return text
+
+
+def _prepare_registered_signal(
+    trading_config: TradingConfig, models_dir: str, signal: Any,
+    feature_columns: Optional[Sequence[str]], train_params: Optional[Mapping[str, Any]],
+    verbose: bool,
+) -> tuple[dict, dict]:
+    """注册模型解析、打分与旧 panel 就绪门使用同一组模型元数据。"""
+    resolution = _resolve_model_versions(trading_config, models_dir)
+    if signal is None:
+        signal = create_signal(trading_config, models_dir=models_dir, verbose=verbose)
+    freshness_members = coverage_members = None
+    if feature_columns is None:
+        feature_columns, derived_params, freshness_members = _derive_signal_metadata_details(signal)
+        if train_params is None:
+            train_params = derived_params
+        coverage_members = _derive_coverage_members(signal)
+    return resolution, dict(
+        signal=signal, feature_columns=feature_columns, train_params=train_params,
+        freshness_members=freshness_members, coverage_members=coverage_members,
+    )
 
 
 def create_paper_host(
@@ -526,21 +557,26 @@ def create_paper_host(
             f"配置 engine={engine_mode}（缺省=legacy）：现役生产链路仍走旧链；"
             "v2 宿主供影子/验收场景（Q9 路由决策归入口层）"
         )
-    trading_config = to_trading_config(flat)
-    models_dir = get_stock_selection_models_root(data_root)
-    model_resolution = _resolve_model_versions(trading_config, models_dir)
-    if signal is None:
-        signal = create_signal(trading_config, models_dir=models_dir, verbose=verbose)
-    freshness_members = None
-    coverage_members = None
-    if feature_columns is None:
-        derived_columns, derived_params, freshness_members = _derive_signal_metadata_details(signal)
-        feature_columns = derived_columns
-        if train_params is None:
-            train_params = derived_params
-        # B 方案：门 4 逐成员判定面与 freshness 同源派生（信号装配路径；
-        # 显式注入 feature_columns 的测试/影子臂 ⇒ None ⇒ 就绪门缺省单成员）
-        coverage_members = _derive_coverage_members(signal)
+    if flat.get("value_sleeve_version") == "A2.0":
+        flat = prepare_a20_config(flat)
+        asof = flat["a20_model_asof"]
+        registry = Path(get_stock_selection_models_root(data_root)) / "a20" / asof
+        signal = MLSignal.from_published(registry)
+        if signal.model_asof != asof:
+            raise PaperHostError(f"A2.0 配置截止日 {asof} 与实际模型 {signal.model_asof} 不符")
+        model_resolution = {
+            "value_sleeve_version": "A2.0", "model_version": signal.model_version,
+            "a20_model_asof": asof, "a20_model_sha256": signal.model_sha256,
+        }
+        signal_args = dict(signal=signal, feature_columns=signal.feature_columns)
+        cost_model = CostModel(0.0001954, 5.0, 0.0005, 0.0005)
+        trading_config = to_trading_config(flat)
+    else:
+        trading_config = to_trading_config(flat)
+        model_resolution, signal_args = _prepare_registered_signal(
+            trading_config, get_stock_selection_models_root(data_root),
+            signal, feature_columns, train_params, verbose,
+        )
     data_storage, loader = _resolve_data_faces(data_root, data_storage, loader, verbose)
     if stock_basic is None:
         stock_basic = _load_stock_basic(loader)
@@ -554,19 +590,15 @@ def create_paper_host(
         store=resolved_store,
         trading_config=trading_config,
         universe=universe,
-        signal=signal,
         cost_model=cost_model if cost_model is not None else CostModel(),
         stock_basic=stock_basic,
         data_storage=data_storage,
         panel_store=panel_store,
         trading_calendar=trading_calendar,
         engine_kwargs=engine_kwargs,
-        feature_columns=feature_columns,
-        train_params=train_params,
-        freshness_members=freshness_members,
         derived_families_provided=derived_families_provided,
         derived_producers=derived_producers,
-        coverage_members=coverage_members,
+        **signal_args,
         engine_mode=engine_mode,
         verbose=verbose,
         data_loader=loader,
@@ -577,7 +609,7 @@ def create_paper_host(
     host.resolved_model_versions = model_resolution
     logger.info(
         f"PaperHost 装配完成: engine={engine_mode}, model_version="
-        f"{trading_config.model_version}, top_n={trading_config.top_n}, "
+        f"{model_resolution['model_version']}, top_n={trading_config.top_n}, "
         f"根目录={resolved_store.root_path}"
     )
     return host

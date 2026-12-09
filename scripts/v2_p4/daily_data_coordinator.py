@@ -948,6 +948,17 @@ def stage_verify(run_id: str, args: argparse.Namespace, log_path: Path) -> dict[
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
+def stage_value_day(run_id: str, args: argparse.Namespace, log_path: Path) -> dict[str, Any]:
+    """复用 Bot 的价值袖日更；登记独立信号日及该日来源回执。"""
+    if not args.execute:
+        return {"dry_run": True, "date": args.target_date}
+    from src.lazybull.common.config import get_data_root
+    from src.lazybull.data.ensure import ensure_value_day
+
+    receipt = ensure_value_day(Path(get_data_root()), args.target_date)
+    return {"date": args.target_date, "receipt": str(receipt)}
+
+
 STAGE_FUNCS = {
     "snapshot": stage_snapshot,
     "raw": stage_raw,
@@ -955,6 +966,7 @@ STAGE_FUNCS = {
     "cs_infer": stage_cs_infer,
     "panel": stage_panel,
     "verify": stage_verify,
+    "value_day": stage_value_day,
 }
 
 

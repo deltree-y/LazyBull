@@ -108,6 +108,21 @@ def build_express_lookup_by_date(
     if express_df is None or len(express_df) == 0:
         return {}
 
+    factor_df = express_events(express_df, forecast_df)
+    return build_latest_announcement_lookup_by_date(
+        factor_df,
+        trading_dates,
+        value_cols=EXPRESS_COLS,
+        freshness_col=EXPRESS_FRESHNESS_COL,
+        # 报告期优先：晚发的旧报告期更正公告不会把因子值回退到旧报告期
+        end_col="end_date",
+        log_name="业绩快报",
+    )
+
+
+
+def express_events(express_df: pd.DataFrame, forecast_df: pd.DataFrame | None) -> pd.DataFrame:
+    """计算各快报版本的四列原口径值，供不同可见时钟复用。"""
     ex = express_df.copy()
 
     # 日期标准化（兼容 datetime 和字符串类型）
@@ -133,28 +148,7 @@ def build_express_lookup_by_date(
     # 同一公司，当前 end_date 对比去年同期 end_date 的 revenue
     _compute_revenue_yoy(ex)
 
-    # 构建预告 lookup（用于计算 express_surprise）
-    fc_lookup: Dict[Tuple[str, str], Tuple[List[str], List[float]]] = {}
-    if forecast_df is not None and len(forecast_df) > 0:
-        fc = forecast_df.copy()
-        for col in ["ann_date", "end_date"]:
-            if col in fc.columns:
-                fc[col] = normalize_series_to_yyyymmdd(fc[col])
-        for col in ["p_change_min", "p_change_max"]:
-            if col in fc.columns:
-                fc[col] = pd.to_numeric(fc[col], errors="coerce")
-        if "p_change_min" in fc.columns and "p_change_max" in fc.columns:
-            fc["forecast_chg_mid"] = (fc["p_change_min"] + fc["p_change_max"]) / 2
-            fc = fc.dropna(subset=["forecast_chg_mid"])
-            fc = fc.sort_values(["ts_code", "end_date", "ann_date"])
-            fc = fc.drop_duplicates(subset=["ts_code", "end_date", "ann_date"], keep="last")
-            for (ts_code, end_date), grp in fc.groupby(["ts_code", "end_date"], sort=False):
-                grp = grp.sort_values("ann_date")
-                fc_lookup[(ts_code, end_date)] = (
-                    grp["ann_date"].tolist(),
-                    grp["forecast_chg_mid"].astype(float).tolist(),
-                )
-
+    fc_lookup = _forecast_history(forecast_df)
     ex["express_surprise"] = np.nan
     for idx, row in ex.iterrows():
         key = (row["ts_code"], row["end_date"])
@@ -176,13 +170,31 @@ def build_express_lookup_by_date(
     factor_df = ex.assign(express_revenue_yoy=ex["revenue_yoy"])[
         ["ts_code", "ann_date", "end_date"] + EXPRESS_COLS
     ]
+    return factor_df
 
-    return build_latest_announcement_lookup_by_date(
-        factor_df,
-        trading_dates,
-        value_cols=EXPRESS_COLS,
-        freshness_col=EXPRESS_FRESHNESS_COL,
-        # 报告期优先：晚发的旧报告期更正公告不会把因子值回退到旧报告期
-        end_col="end_date",
-        log_name="业绩快报",
-    )
+
+
+def _forecast_history(forecast_df: pd.DataFrame | None) -> Dict[Tuple[str, str], Tuple[List[str], List[float]]]:
+    """按证券和报告期保留预告修订序列，供快报在公告日取值。"""
+    # 构建预告 lookup（用于计算 express_surprise）
+    fc_lookup: Dict[Tuple[str, str], Tuple[List[str], List[float]]] = {}
+    if forecast_df is not None and len(forecast_df) > 0:
+        fc = forecast_df.copy()
+        for col in ["ann_date", "end_date"]:
+            if col in fc.columns:
+                fc[col] = normalize_series_to_yyyymmdd(fc[col])
+        for col in ["p_change_min", "p_change_max"]:
+            if col in fc.columns:
+                fc[col] = pd.to_numeric(fc[col], errors="coerce")
+        if "p_change_min" in fc.columns and "p_change_max" in fc.columns:
+            fc["forecast_chg_mid"] = (fc["p_change_min"] + fc["p_change_max"]) / 2
+            fc = fc.dropna(subset=["forecast_chg_mid"])
+            fc = fc.sort_values(["ts_code", "end_date", "ann_date"])
+            fc = fc.drop_duplicates(subset=["ts_code", "end_date", "ann_date"], keep="last")
+            for (ts_code, end_date), grp in fc.groupby(["ts_code", "end_date"], sort=False):
+                grp = grp.sort_values("ann_date")
+                fc_lookup[(ts_code, end_date)] = (
+                    grp["ann_date"].tolist(),
+                    grp["forecast_chg_mid"].astype(float).tolist(),
+                )
+    return fc_lookup

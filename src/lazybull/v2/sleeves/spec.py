@@ -170,6 +170,9 @@ class SleeveSpec:
     min_amount_ma20: float
     exclude_financial: bool
     signal_impl: str
+    research_version: str | None = None
+    industry_clock: str | None = None
+    macd_start: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("label_spec", "feature_recipe", "split_spec", "hyperparams"):

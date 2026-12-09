@@ -27,6 +27,18 @@ def test_config_init():
     assert config is not None
 
 
+def test_respi_cache_namespaces_follow_selected_paper_account(tmp_path, monkeypatch):
+    monkeypatch.setenv("LAZYBULL_RESPI_LOCAL_DIR", str(tmp_path))
+    monkeypatch.setenv("LAZYBULL_PAPER_REMOTE", "//fixture/share/paper")
+    assert Path(config_module.get_respi_local_dir()) == tmp_path
+    monkeypatch.setenv("LAZYBULL_PAPER_REMOTE", "//fixture/share/paper_a20")
+    selected = Path(config_module.get_respi_local_dir())
+    assert selected.parent == tmp_path and selected.is_dir()
+    assert Path(config_module.get_respi_local_dir()) == selected
+    monkeypatch.setenv("LAZYBULL_PAPER_REMOTE", "//another/share/paper_a20")
+    assert Path(config_module.get_respi_local_dir()) != selected
+
+
 def test_config_set_get():
     """测试配置设置和获取"""
     config = Config()

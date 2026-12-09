@@ -74,17 +74,9 @@ T+1 指令帧、pending 两队经宿主核对重建——快照经 ⑤ 定稿修
 - 无权威但有旧链投影（"legacy_projection"，T5 迁移前形态）⇒ PaperHostError 拒绝
   （禁止以全新账户覆盖旧链遗产布局；先执行 T5 迁移/回滚程序）。
 
-live 排期异常兜底确认（§17.7 硬项⑥）
-====================================
-``apply_live_policy`` 的 fail-open（``except Exception`` ⇒ 当日放行 tranche0）覆盖第 3/4
-分支（自锚重建 + K=1 实际成功日计数 / K>1 计划日窗口+漏批追赶判定）**整段任意异常**
-——忠实复刻旧链兜底语义；「尚无成功」（分支 1）与「配置提案」（分支 2）的构表异常
-**上冒**——宿主**不吞**：这两类异常上冒 = 当日失败告警（人介入），不静默重试。本模块
-不对 ``apply_live_policy`` / ``run_step`` / ``settle_live_day`` 加任何 try/except。
-
 投影决策登记（行为冻结：只搬运与投影，不重算决策数值）
 =====================================================
-- nav 跳空语义保持：nav_row 仅当日有成交才供给（旧链 ``_record_nav`` 触发口径）；
+- 历史账户有成交时生成 nav_row；已发布 A2.0 账户按每个成功交易日日终供给；
   nav 经账本层唯一入口 ``v2/core/accounting/nav.py::calculate_nav`` 派生（=
   ``total_value / initial_capital``，旧 ``runner/pricing.py:95`` 同式；T2 评审处置：
   投影层禁止自算（D3），原 ``if initial > 0 else 0.0`` 非正初始资金兜底随之移除——
@@ -112,19 +104,6 @@ live 排期异常兜底确认（§17.7 硬项⑥）
 - ``_run_total_days``（进度日志分母，纯展示字段）= 已处理日数 + 1（快照
   portfolio_values 长度承载；纸面逐日驱动无窗口概念，登记为展示口径）。
 
-Order 投影（run_t0 返回面）
-===========================
-指令帧行 → ``v2.common.types.Order``（``source_sleeve="value"`` 单袖）：
-``target_shares`` = 成交后期望持仓（买 = 现持仓 + 指令股数；卖 = 现持仓 − 指令股数，
-下限 0）；``reason`` 由指令 reason 文本映射 OrderReason（止损/到期/调仓/补位，
-兜底 = 买 REBALANCE / 卖 CONDITION_SELL）。登记：``OrderType`` 闭集仅
-``MARKET_OPEN``，买入 close 口径无法在该枚举表达——价格口径由指令文件
-``price_type`` 列承载，Order 层恒取 MARKET_OPEN（类型层缺口，登记）。
-
-推送文本登记
-============
-同包 ``reporting.py`` 迁移件的指令格式化函数依赖旧 ``PaperTradingRunner`` /
-``PaperStorage``（生产根读取），v2 宿主隔离根场景不可用——推送文本由
 ``_format_push_text`` 自指令帧本地格式化（措辞风格对齐旧「卖X笔 买Y笔」形态）。
 """
 
@@ -204,6 +183,7 @@ from src.lazybull.v2.hosts.paper.schedule import (
     validate_schedule,
     wire_day_inputs,
 )
+from src.lazybull.v2.hosts.paper.nav_valuation import published_sleeve_valuation
 from src.lazybull.v2.hosts.paper.state_store import (
     GENERATION_INFO_KEY,
     PaperStateStore,
@@ -355,6 +335,7 @@ class PaperHost(PaperHostRecoveryMixin):
         self._calendar_strs = calendar_strs
         self._calendar_str_set = frozenset(calendar_strs)
         self.last_day_result: Optional[PaperDayResult] = None
+        self.generation_details: Dict[str, Any] = {}
         # 相位留痕（run_t1 顺序断言面）：[(日期, 相位)]，相位 ∈ policy_eval/day_drive/day_read；
         # 有界（bot 长驻进程防爆内存，T2 评审处置）：超上限裁前半段
         self._phase_trace: List[Tuple[str, str]] = []
@@ -546,7 +527,8 @@ class PaperHost(PaperHostRecoveryMixin):
     def _assemble(self, corrected: str) -> DailyAssembly:
         """当日数据组装 + 就绪门（日历/列集/派生族/执行价格形态由宿主注入）。"""
         try:
-            return assemble_daily_data(
+            published = getattr(self.signal, "model_asof", None)
+            assembly = assemble_daily_data(
                 corrected,
                 self.panel_store,
                 self.loader,
@@ -560,7 +542,17 @@ class PaperHost(PaperHostRecoveryMixin):
                 coverage_members=self.coverage_members,
                 coverage_domain_codes=main_board_codes(self.stock_basic),
                 coverage_rate_history=load_coverage_history(self.store.runs_path),
+                published_signal=self.signal if published else None,
+                previous_boards=self._previous_board(corrected) if published else None,
+                live=self.schedule_mode == "live",
             )
+            if published and assembly.readiness.ok:
+                board = assembly.features_by_date[corrected]
+                self.generation_details = {
+                    "sleeve": self.resolved_model_versions,
+                    "a20_board": list(zip(board.ts_code, board.score, strict=True)),
+                }
+            return assembly
         except ValueError as exc:
             raise PaperHostError(f"纸面宿主数据组装输入非法（{corrected}）: {exc}") from exc
 
@@ -654,7 +646,9 @@ class PaperHost(PaperHostRecoveryMixin):
         if self.schedule_mode != "replay":
             inject_instruction_shares(blob, frame)
         # 提交相位随权威原子点持久化：崩溃在 runs 记录前时，跨日恢复仍能补齐原代标记。
-        blob[GENERATION_INFO_KEY] = {"trade_date": corrected, "run_kind": run_kind}
+        blob[GENERATION_INFO_KEY] = {
+            "trade_date": corrected, "run_kind": run_kind, **self.generation_details,
+        }
         blob_bytes = dumps_blob(blob)
         orders = (
             self._orders_from_instruction_frame(frame, engine.positions)
@@ -680,6 +674,7 @@ class PaperHost(PaperHostRecoveryMixin):
         )
         run_record = {
             "trade_date": corrected,
+            **published_sleeve_valuation(blob[GENERATION_INFO_KEY], blob["fields"]),
             # engine 字段语义 = 配置解析结果（Q9 切换键），非「实际驱动引擎」注记——
             # v2 宿主驱动时当日恒由 v2 引擎执行（T2 评审处置登记，防影子记录读者误读）
             "engine": self.engine_mode,
@@ -824,11 +819,14 @@ class PaperHost(PaperHostRecoveryMixin):
             "nav": float(calculate_nav(total_value, initial)),
         }
 
+    def _include_nav(self, day_trades: list) -> bool:
+        return bool(day_trades or getattr(self.signal, "model_asof", None))
+
     def _project_nav_row(
         self, engine: BacktestEngineML, corrected: str, day_trades: List[Dict[str, Any]]
     ) -> Optional[Dict[str, Any]]:
-        """净值行投影（跳空语义保持：仅当日有成交才给行）。"""
-        if not day_trades:
+        """从引擎日终估值投影；使用已发布价值配方的账户逐日记录。"""
+        if not self._include_nav(day_trades):
             return None
         return self._build_nav_row(
             engine.portfolio_values[-1], float(engine.initial_capital), corrected
@@ -842,7 +840,7 @@ class PaperHost(PaperHostRecoveryMixin):
         initial_capital 为 config 类字段（不在 EngineState 演化集内）⇒ 取宿主
         ``engine_kwargs``（与恢复引擎构造同一来源，口径一致）。
         """
-        if not day_trades:
+        if not self._include_nav(day_trades):
             return None
         initial = self.engine_kwargs.get("initial_capital")
         if initial is None:

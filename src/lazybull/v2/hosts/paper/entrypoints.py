@@ -5,23 +5,59 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, Mapping, Optional
 
 import pandas as pd
+import yaml
 
 from src.lazybull.paper.models import AccountState, Position
+from src.lazybull.data.ensure import ensure_value_day
 from src.lazybull.v2.core.accounting.engine_state import loads_blob
 from src.lazybull.v2.hosts.paper.config_adapter import (
     ENGINE_LEGACY,
     ENGINE_V2,
     PaperHostError,
+    _flatten_grouped_config,
     load_paper_config,
     resolve_engine,
 )
 from src.lazybull.v2.hosts.paper.factory import create_paper_host, format_host_model_info
 from src.lazybull.v2.hosts.paper.host import PaperDayResult
-from src.lazybull.v2.hosts.paper.state_store import PaperStateStore
+from src.lazybull.v2.hosts.paper.nav_valuation import published_sleeve_valuation, same_value
+from src.lazybull.v2.hosts.paper.state_store import GENERATION_INFO_KEY, PaperStateStore
+
+
+def publish_value_model(registry: Path, data_root: Path) -> tuple[Path, Path]:
+    """为独立纸面账户发布 WF 收口模型，重试保留用户当前配置和账本。"""
+    from src.lazybull import PROJECT_ROOT
+    from src.lazybull.v2.common.model_registry import publish_registry
+    from src.lazybull.v2.core.signal.ml_signal import MLSignal
+
+    model = MLSignal.from_published(registry)
+    paper = data_root / "paper_a20"
+    path = paper / "config.yaml"
+    if paper.exists() and not path.exists() and any(paper.iterdir()):
+        raise ValueError(f"已有账户资料但缺配置 {paper}")
+    if path.exists() and load_paper_config(paper).get("value_sleeve_version") != "A2.0":
+        raise ValueError(f"目标已有其他账户配置 {path}")
+    target = publish_registry(registry, data_root / "models/stock_selection/a20")
+    paper.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        cfg = yaml.safe_load((PROJECT_ROOT / "configs/paper_a20.yaml").read_text(encoding="utf-8"))
+        cfg["extra"]["a20_model_asof"] = model.model_asof
+        with TemporaryDirectory(dir=data_root) as temporary:
+            staged = Path(temporary) / "config.yaml"
+            staged.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+            try:
+                os.link(staged, path)
+            except FileExistsError:
+                pass
+    if load_paper_config(paper).get("value_sleeve_version") != "A2.0":
+        raise ValueError(f"目标账户的价值袖版本错误 {path}")
+    return target, path
 
 
 def resolve_entry_engine(
@@ -71,9 +107,22 @@ def run_v2_day(
     if flat is not None:
         flat["model_version"] = model_version
     host = create_paper_host(store=paper_root, config_flat=flat, data_root=data_root)
+    if getattr(getattr(host, "signal", None), "model_asof", None):
+        from src.lazybull.v2.hosts.paper.daily_assembly import require_market_close
+
+        day = host._correct_trade_date(trade_date)
+        previous = host.store.get_authority_last_date()
+        if previous is None or day > previous:
+            if day <= host.signal.model_asof:
+                raise PaperHostError(f"信号日 {day} 必须晚于模型截止 {host.signal.model_asof}")
+            if previous is not None and host._next_trade_date(previous) not in (None, day):
+                raise PaperHostError(f"应从 {previous} 的下一交易日逐日推进，收到 {day}")
+            require_market_close(day, pd.Timestamp.now(tz="Asia/Shanghai"))
+            ensure_value_day(host.panel_store.root, day)
+            host = create_paper_host(store=paper_root, config_flat=flat, data_root=data_root)
     host.run_t1(trade_date)
     result = host.last_day_result
-    if result is None or not result.driven:
+    if result is None or (not result.driven and result.t0_status != "already_run"):
         gaps = [] if result is None or result.readiness is None else result.readiness.gaps
         raise PaperHostError(f"v2 纸面日未真实驱动: {trade_date} readiness={gaps}")
     return result
@@ -133,8 +182,21 @@ def format_v2_positions(
     """v2 positions/bot positions 只读展示；不使用 legacy runner，不触发下载。"""
     account = load_v2_account_state(store)
     root = data_root or store.root_path.parent
-    prices = _load_mark_prices(root, trade_date)
+    day = trade_date.replace("-", "")
+    receipt = {}
+    if _flatten_grouped_config(store.load_config() or {}).get("value_sleeve_version") == "A2.0":
+        authority = assert_complete_generation(store)
+        receipt = published_account_day(store.root_path, None, account.last_update, authority)
+        if day < account.last_update:
+            raise PaperHostError(f"当前持仓于 {account.last_update} 发布，无法用于 {day} 估值")
+    marks = receipt.get("mark_prices")
+    if marks is not None and day == receipt.get("trade_date"):
+        prices = marks
+    else:
+        prices = {**(marks or {}), **_load_mark_prices(root, day)}
     total = account.get_total_value(prices)
+    if day == receipt.get("trade_date") and not same_value(total, receipt.get("nav")):
+        raise PaperHostError(f"持仓总资产与当日发布金额不符 {day}")
     lines = [
         f"持仓概览（{trade_date}，v2 只读）",
         f"现金: {account.cash:,.2f}  总资产: {total:,.2f}  持仓数: {len(account.positions)}",
@@ -175,23 +237,63 @@ def assert_legacy_rollback_allowed(store: PaperStateStore) -> None:
         raise PaperHostError("D11 回滚账户哈希不符，且后续日期缺 legacy 运行标记")
 
 
-def assert_complete_generation(store: PaperStateStore) -> None:
+def assert_complete_generation(store: PaperStateStore) -> dict:
     """远端/树莓派只读完整代守卫；legacy 无 v2 快照时保持原读取行为。"""
     raw = store.load_engine_state_blob()
     if raw is None:
-        return
-    generation = loads_blob(raw).get("paper_generation") or {}
+        return {}
+    blob = loads_blob(raw)
+    generation = blob.get(GENERATION_INFO_KEY) or {}
     day = generation.get("trade_date")
     kind = generation.get("run_kind")
     if kind not in ("t0", "t1") or not day or not store.check_run_exists(kind, str(day)):
         raise PaperHostError(
             f"v2 半提交代禁止只读发布: trade_date={day!r} run_kind={kind!r}"
         )
+    return {"trade_date": day, **published_sleeve_valuation(generation, blob["fields"])}
 
 
-def assert_complete_generation_at(paper_root: Path, smb_reader: Any = None) -> None:
+def assert_complete_generation_at(paper_root: Path, smb_reader: Any = None) -> dict:
     """树莓派调用便利层：只读装配，不创建目录。"""
     store = PaperStateStore(
         root_path=str(paper_root), smb_reader=smb_reader, create_layout=False
     )
-    assert_complete_generation(store)
+    return assert_complete_generation(store)
+
+
+def published_account_day(
+    paper: Path, reader: Any, day: str, authority: Optional[dict] = None,
+) -> dict[str, Any]:
+    """核对账户当日投影对应的完整发布记录。"""
+    for kind in ("t1", "t0"):
+        relative = f"runs/{kind}_{day}.json"
+        try:
+            record = (reader.read_json(relative) if reader is not None
+                      else json.loads((paper / relative).read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            continue
+        if (record.get("engine") != "v2" or record.get("value_sleeve_version") != "A2.0"
+                or record.get("run_kind") != kind or record.get("trade_date") != day):
+            raise ValueError(f"A2.0 账户投影与运行记录不一致 {relative}")
+        if authority and authority.get("trade_date") == day:
+            return {**authority, **record}
+        return record
+    raise ValueError(f"A2.0 纸面账户 {day} 的运行记录尚未发布")
+
+
+def load_display_nav(storage: Any, paper: Path | str, reader: Any) -> Optional[pd.DataFrame]:
+    """读到最新完整日才更新收益曲线，处理远端不同文件可能分别命中缓存的情况。"""
+    import math
+
+    nav = storage.load_all_nav()
+    if nav is None or nav.empty:
+        return nav
+    config = storage.load_config()
+    if config is None and reader is not None:
+        raise ValueError("远端账户配置尚不可读")
+    if (config or {}).get("value_sleeve_version") == "A2.0":
+        last = nav.iloc[-1]
+        record = published_account_day(Path(paper), reader, str(last["trade_date"]))
+        if not math.isclose(float(last["total_value"]), float(record["nav"]), rel_tol=0, abs_tol=1e-6):
+            raise ValueError(f"净值投影与当日发布金额不符 {record['trade_date']}")
+    return nav

@@ -16,6 +16,7 @@ from types import MappingProxyType
 
 from src.lazybull.v2.sleeves.spec import SleeveSpec
 from src.lazybull.v2.sleeves.value import VALUE_SLEEVE_SPEC
+from src.lazybull.v2.sleeves.value.spec import P3_VALUE_SLEEVE_SPEC
 
 __all__ = ["get_sleeve_spec", "list_sleeve_ids"]
 
@@ -28,7 +29,12 @@ _REGISTRY: MappingProxyType[str, SleeveSpec] = MappingProxyType(
 )
 
 
-def get_sleeve_spec(sleeve_id: str) -> SleeveSpec:
+_VERSIONS = MappingProxyType(
+    {("value", "A2.0"): VALUE_SLEEVE_SPEC, ("value", "1"): P3_VALUE_SLEEVE_SPEC}
+)
+
+
+def get_sleeve_spec(sleeve_id: str, *, version: str | None = None) -> SleeveSpec:
     """按 ID 获取袖子规格；未知取值直接报错（fail-fast，禁止静默回退）。
 
     查询侧严格化（reviewer1-P3-R4）：非 str / 前后空白同样拒绝——与注册键
@@ -53,7 +59,11 @@ def get_sleeve_spec(sleeve_id: str) -> SleeveSpec:
             f"未知袖子: {sleeve_id!r}；已登记袖子: {sorted(_REGISTRY)}"
             "（新增袖子必须先以规格文件 + 本注册表条目登记）"
         )
-    return _REGISTRY[sleeve_id]
+    if version is None:
+        return _REGISTRY[sleeve_id]
+    if not isinstance(version, str) or (sleeve_id, version) not in _VERSIONS:
+        raise ValueError(f"袖子 {sleeve_id} 未登记版本 {version!r}")
+    return _VERSIONS[sleeve_id, version]
 
 
 def list_sleeve_ids() -> tuple[str, ...]:

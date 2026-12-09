@@ -15,13 +15,14 @@ P3-T3 搬运改写自 src.lazybull.ml.walk_forward.deploy_training(2026-10-22),�
 """
 
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 import pandas as pd
 from dateutil.relativedelta import relativedelta
 from loguru import logger
 
 from src.lazybull.v2.common.model_registry import ModelRegistry
+from src.lazybull.v2.common.types import ModelConfig
 from src.lazybull.v2.train.core import (
     RuntimeDerivers,
     attach_cashflow_quality_train_params,
@@ -43,8 +44,34 @@ from .training_core import (
     _build_feature_flag_train_params,
     _resolve_ensemble_seeds,
     _train_model_on_window,
+    resolve_explicit_split_dates,
 )
 from .utils import resolve_deploy_train_window
+
+if TYPE_CHECKING:
+    from src.lazybull.v2.train.trainer import V2Trainer
+
+
+def train_deployment_model(
+    trainer: "V2Trainer",
+    config: ModelConfig,
+    store: Any,
+    calendar: pd.DataFrame,
+    cutoff: str,
+    *,
+    start: Optional[str] = None,
+) -> int:
+    """在部署窗外层一次换算显式日期缝，单训和 WF 调用同一训练器注册模型。"""
+    from src.lazybull.v2.train.trainer import params_from_config
+
+    first, last = resolve_deploy_train_window(calendar, cutoff, config.train_window_months // 12)
+    if first is None or last is None:
+        raise ValueError(f"无法解析 {cutoff} 对应的部署训练窗口")
+    days = calendar.loc[calendar.is_open.eq(1), "cal_date"].tolist()
+    seam = resolve_explicit_split_dates(
+        start or first, last, params_from_config(config).val_ratio, days, 21
+    )
+    return int(trainer.train_fold(config, *seam, store, asof=cutoff))
 
 
 def _resolve_deploy_window(

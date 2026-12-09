@@ -1,6 +1,7 @@
 """配置管理模块"""
 
 import os
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -206,8 +207,13 @@ def get_data_path(name: str, default: Optional[str] = None) -> str:
 
 
 def get_paper_root(default: Optional[str] = None) -> str:
-    """获取纸面交易数据目录，默认派生自 data.root/paper。"""
+    """CLI、钉钉与本地 LCD 共用的账户目录，可按进程选择独立账户。"""
     fallback = default or str(Path(get_data_root()) / "paper")
+    override = os.getenv("LAZYBULL_PAPER_ROOT", "").strip()
+    if override:
+        from .. import PROJECT_ROOT
+
+        return str((PROJECT_ROOT / override).resolve())
     return str(get_config().get("data.paper", fallback))
 
 
@@ -262,6 +268,9 @@ def get_respi_local_dir() -> str:
         from .. import PROJECT_ROOT
 
         path = PROJECT_ROOT / path
+    source = str(get_paper_remote() or get_paper_root()).replace("\\", "/").rstrip("/")
+    if source.rsplit("/", 1)[-1] != "paper":
+        path = path / sha256(source.encode("utf-8")).hexdigest()[:16]
     path.mkdir(parents=True, exist_ok=True)
     return str(path)
 

@@ -289,7 +289,7 @@ def _signal_selection_mapping() -> Dict[str, object]:
     """信号选择参数映射（跨路契约：``score_model_fingerprint(signal_selection=...)``）。
 
     三臂统一：``top_n`` / ``min_amount_ma20`` / ``exclude_financial`` 自
-    ``get_sleeve_spec("value")``（spec = 生产配置代码化单一来源）；
+    ``get_sleeve_spec("value", version="1")``（spec = 生产配置代码化单一来源）；
     ``min_total_mv`` / ``max_total_mv`` 自 ``resolve_stock_domain(spec.domain)``
     （``universe/domains.py`` 单一来源，与薄入口组装期 ``build_signal_factory``
     同源同值，防双源漂移）。提供时跨路契约要求 ``persist_predictions=True``
@@ -298,7 +298,7 @@ def _signal_selection_mapping() -> Dict[str, object]:
     from src.lazybull.universe.domains import resolve_stock_domain
     from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-    spec = get_sleeve_spec("value")
+    spec = get_sleeve_spec("value", version="1")
     domain_cfg = resolve_stock_domain(spec.domain)
     return {
         "top_n": int(spec.top_n),
@@ -315,7 +315,7 @@ def _signal_universe_config_mapping() -> Dict[str, object]:
     from src.lazybull.universe.domains import domain_market_whitelist
     from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-    spec = get_sleeve_spec("value")
+    spec = get_sleeve_spec("value", version="1")
     params = build_backtest_host_params(spec)
     return {
         "exclude_st": params.bt_exclude_st,

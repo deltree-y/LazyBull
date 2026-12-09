@@ -3,7 +3,7 @@
 
 组装纪律（验收专用，不入生产链路；cs_train_verify 调用方白名单 = scripts/v2_p3/）：
 
-- 训练配置**零硬编码**：``get_sleeve_spec("value")`` → ``spec.build_model_config()``
+- 训练配置**零硬编码**：``get_sleeve_spec("value", version="1")`` → ``spec.build_model_config()``
   （承接④ spec 消费接线，codex-F03）；
 - 承接①：``sleeve_identity=(spec.sleeve_id, spec.spec_version)`` 同值双注入
   ``V2Trainer`` 与 ``OrchestratorHostConfig``（编排器 run 期守卫双侧不一致 ⇒
@@ -539,7 +539,7 @@ def assemble_arm_orchestrator(
     reject_retired_switches(**dict.fromkeys(_RETIRED_SWITCH_KEYS))
 
     # 步骤 3：spec → ModelConfig（训练配置零硬编码，承接④）；承接③启动门先行
-    spec = get_sleeve_spec("value")
+    spec = get_sleeve_spec("value", version="1")
     gate_evidence = {"feature_declaration_gate": assert_feature_declaration_gate(spec)}
     config = spec.build_model_config()
 

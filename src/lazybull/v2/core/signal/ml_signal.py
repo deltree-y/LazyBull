@@ -26,6 +26,7 @@ v2 迁移复制件（P2a-T6，行为冻结）：与旧模块 ``signals/ml_signal
 使用排序选股 Top N 方式
 """
 
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -40,7 +41,8 @@ from src.lazybull.v2.common.freshness import (
     FRESHNESS_STRATEGY_STATE_KEEP_EVENT_DECAY,
     apply_event_freshness_decay,
 )
-from src.lazybull.v2.common.model_registry import ModelRegistry
+from src.lazybull.v2.common.model_registry import ModelRegistry, verify_model_manifest
+from src.lazybull.v2.common.types import TradeDate
 
 from .base import Signal
 
@@ -165,6 +167,8 @@ class MLSignal(Signal):
         """
         if self.model_version == new_version and self.model is not None:
             return  # 版本未变，无需切换
+        if getattr(self, "model_asof", None):
+            raise ValueError("已发布的模型身份固定，换模须重新载入该截止日的发布件")
         old_version = self.model_version
         self.model_version = new_version
         # 重置模型缓存，下次 generate 时触发延迟加载
@@ -191,6 +195,80 @@ class MLSignal(Signal):
                 f"模型已加载: {self.metadata['version_str']}, "
                 f"特征数={self.metadata['feature_count']}"
             )
+
+    @classmethod
+    def from_published(cls, registry: Path) -> "MLSignal":
+        """由已核对的发布件创建信号，登记实际模型截止日与权重摘要。"""
+        record = verify_model_manifest(registry)
+        version = record["version"]
+        signal = cls(model_version=version, models_dir=str(registry), verbose=False)
+        signal._load_model()
+        signal.model_asof = record["asof"]
+        signal.model_sha256 = record["files"][f"v{version}_model.joblib"]
+        signal._seed_members()
+        return signal
+
+    @property
+    def input_columns(self) -> list[str]:
+        """从模型实际列序导出输入，包含推理衰减所需的公告年龄。"""
+        ages = [
+            age
+            for age, values in EVENT_FRESHNESS_TO_VALUE_COLUMNS.items()
+            if set(values).intersection(self.feature_columns)
+        ]
+        return list(dict.fromkeys([*self.feature_columns, *ages]))
+
+    def _seed_members(self) -> dict[int, object]:
+        """按校准顺序保留集成成员，从模型读取真实随机种子。"""
+        members = self.model.models
+        seeds = {int(member.get_params()["random_state"]): member for member in members}
+        if len(members) != 3 or set(seeds) != {42, 61, 82}:
+            raise ValueError("A2.0 模型需要三个不同的集成种子 42、61、82")
+        return seeds
+
+    def _published_candidates(self, date: pd.Timestamp, data: Dict) -> list[tuple[str, float]]:
+        """恢复昨日已提交的榜或计算今日榜，保留平分证券的原始顺序。"""
+        day = date.strftime("%Y%m%d")
+        board = data["features"]
+        if set(board.columns) != {"trade_date", "ts_code", "score"}:
+            eligible = board.loc[board["eligible"]] if "eligible" in board else board
+            board = self.rank(day, eligible)
+        if (
+            not board.trade_date.eq(day).all()
+            or not board.ts_code.is_unique
+            or board.ts_code.isna().any()
+        ):
+            raise ValueError(f"排名日或股票主键错误 {day}")
+        scores = board.score.to_numpy(dtype=float)
+        if not np.isfinite(scores).all() or not board.score.is_monotonic_decreasing:
+            raise ValueError(f"已发布日榜的分数或排序错误 {day}")
+        self._last_ranked_candidates = list(zip(board.ts_code, scores, strict=True))
+        return self._last_ranked_candidates
+
+    def rank(self, day: str, eligible_frame: pd.DataFrame) -> pd.DataFrame:
+        """输出资格筛选后全榜，保留每个种子的分数供训练、回测、纸面核对。"""
+        TradeDate.from_str(day)
+        if day <= self.model_asof:
+            raise ValueError(f"评分日 {day} 必须晚于模型截止 {self.model_asof}")
+        frame = eligible_frame.loc[:, ["trade_date", "ts_code", *self.input_columns]].copy()
+        if (
+            not frame.trade_date.eq(day).all()
+            or frame.ts_code.isna().any()
+            or not frame.ts_code.is_unique
+        ):
+            raise ValueError(f"输入交易日或股票主键不符 {day}")
+        columns = ["trade_date", "ts_code", "seed_42", "seed_61", "seed_82", "score", "rank"]
+        inputs = None if frame.empty else self._build_model_input(pd.Timestamp(day), frame)
+        if inputs is None:
+            return pd.DataFrame(columns=columns)
+        _, matrix = inputs
+        scores = {f"seed_{s}": member.predict(matrix) for s, member in self._seed_members().items()}
+        values = np.stack(list(scores.values()))
+        if not np.isfinite(values).all():
+            raise ValueError(f"集成成员出现非有限分数 {day}")
+        ranked = frame[["trade_date", "ts_code"]].assign(**scores, score=values.mean(axis=0))
+        ranked = ranked.sort_values("score", ascending=False).reset_index(drop=True)
+        return ranked.assign(rank=np.arange(1, len(ranked) + 1))[columns]
 
     def _apply_selection_filters(self, features_df: pd.DataFrame) -> Tuple[pd.DataFrame, int, int]:
         """选股阶段过滤（实盘/回测共用）
@@ -452,6 +530,10 @@ class MLSignal(Signal):
         Returns:
             信号字典，{股票代码: 权重}
         """
+        if getattr(self, "model_asof", None):
+            ranked = self.generate_ranked(date, universe, data)
+            top_stocks = pd.DataFrame(ranked[: self.top_n], columns=["ts_code", "ml_score"])
+            return self._top_weights(date, top_stocks)
         prepared = self._load_prediction_frame(date, universe, data)
         if prepared is None:
             return {}
@@ -469,7 +551,11 @@ class MLSignal(Signal):
         # 按预测分数排序，选择 Top N
         features_df = features_df.sort_values(score_column, ascending=False)
         top_stocks = features_df.head(self.top_n)
+        return self._top_weights(date, top_stocks)
 
+    def _top_weights(self, date: pd.Timestamp, top_stocks: pd.DataFrame) -> Dict[str, float]:
+        """统一将选中的原始分数交给引擎分配仓位。"""
+        score_column = "ml_score"
         if len(top_stocks) == 0:
             logger.warning(f"{date.date()} 没有有效的预测结果")
             return {}
@@ -506,6 +592,8 @@ class MLSignal(Signal):
         Returns:
             排序后的 (股票代码, 预测分数) 元组列表，按分数降序排列
         """
+        if getattr(self, "model_asof", None):
+            return self._published_candidates(date, data)
         prepared = self._load_prediction_frame(date, universe, data)
         if prepared is None:
             return []

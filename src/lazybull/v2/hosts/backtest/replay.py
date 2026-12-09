@@ -396,8 +396,13 @@ def _select_replay_features(
     top10fh_panel: Optional[pd.DataFrame],
     top_inst_lookup: Optional[Dict[str, pd.DataFrame]],
     feature_columns: Optional[List[str]] = None,
+    value_input_reader: Optional[Callable[[str], pd.DataFrame]] = None,
 ) -> Optional[Dict[str, pd.DataFrame]]:
     """特征源分派（P3-T3）：panel 默认 / cs_train_verify 验收例外（白名单守卫）。"""
+    if feature_source == "value":
+        if value_input_reader is not None:
+            return {day: value_input_reader(day) for day in trade_dates}
+        return {day: store.load_value_inputs(day, feature_columns) for day in trade_dates}
     if feature_source == FEATURE_SOURCE_PANEL:
         if store is None:
             raise ReplayContractError("panel 特征源模式必须提供 PanelDataStore（store=）")
@@ -591,6 +596,7 @@ def _run_replay_engine_and_collect(
     price_data: pd.DataFrame,
     bt_top_n: int,
     split_num: Optional[int],
+    require_nav: bool = False,
 ) -> Dict:
     """引擎运行 + 指标与下划线键产物挂载(P3-T3 提取自 run_oos_backtest 尾段,逐字)。
 
@@ -603,6 +609,8 @@ def _run_replay_engine_and_collect(
         price_data=price_data,
     )
     if nav_curve is None or nav_curve.empty or "nav" not in nav_curve.columns:
+        if require_nav:
+            raise ValueError(f"折外回测无净值 {bt_start}~{bt_end}")
         logger.warning("OOS回测: 净值曲线为空，跳过")
         return {}
 
@@ -634,6 +642,24 @@ def _run_replay_engine_and_collect(
         else:
             metrics["_merger_s6_role"] = f"backtest_t3_evidence_skipped_sell_timing_{sell_timing}"
     return metrics
+
+
+def _published_replay_signal(path: Path | None, version: int):
+    from src.lazybull.v2.core.signal.ml_signal import MLSignal
+
+    if path is None:
+        raise ValueError("价值袖折外回测缺少本折已发布模型")
+    signal = MLSignal.from_published(path)
+    if signal.model_version != version:
+        raise ValueError("折外模型版本与已发布模型不符")
+    return signal
+
+
+def _history_start(calendar: pd.DataFrame, day: str, size: int) -> str:
+    if size <= 1:
+        return day
+    days = calendar.loc[calendar.is_open.eq(1) & calendar.cal_date.le(day), "cal_date"]
+    return days.tail(size).min()
 
 
 def run_oos_backtest(
@@ -679,6 +705,9 @@ def run_oos_backtest(
     store: Any = None,
     acceptance_purpose: Optional[str] = None,
     feature_columns: Optional[List[str]] = None,
+    published_registry: Optional[Path] = None,
+    price_lookback_days: int = 1,
+    value_input_reader: Optional[Callable[[str], pd.DataFrame]] = None,
 ) -> Dict:
     """对单个 split 模型运行 OOS 回测并返回组合级绩效指标。
 
@@ -708,9 +737,12 @@ def run_oos_backtest(
         exposure_budget_discount_replenish,
     )
     data_root = data_root or get_data_root()
+    if feature_source == "value":
+        persistent_signal = _published_replay_signal(published_registry, model_version)
     logger.info(f"OOS 回测: {bt_start} ~ {bt_end}（模型 v{model_version}, Top{bt_top_n}）")
 
-    price_data = _load_replay_price_data(loader, bt_start, bt_end)
+    first_price = _history_start(trade_cal, bt_start, price_lookback_days)
+    price_data = _load_replay_price_data(loader, first_price, bt_end)
     if price_data is None:
         return {}
 
@@ -733,6 +765,7 @@ def run_oos_backtest(
         top10fh_panel,
         top_inst_lookup,
         feature_columns,
+        value_input_reader,
     )
     if features_by_date is None:
         return {}
@@ -776,5 +809,6 @@ def run_oos_backtest(
     )
 
     return _run_replay_engine_and_collect(
-        engine, bt_start, bt_end, trade_dates, price_data, bt_top_n, split_num
+        engine, bt_start, bt_end, trade_dates, price_data, bt_top_n, split_num,
+        **({"require_nav": True} if feature_source == "value" else {})
     )

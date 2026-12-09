@@ -47,6 +47,7 @@ sys.path.insert(0, str(project_root))
 sys.path.insert(0, str(scripts_dir))
 
 # ---------- 项目日志 ----------
+from scripts.respi.lcd35._context import _read_display_reference
 from src.lazybull.common.logger import setup_logger  # noqa: E402
 from src.lazybull.common.config import (  # noqa: E402
     get_config,
@@ -233,6 +234,132 @@ _PROXY_ENV_KEYS = (
     "NO_PROXY",
     "no_proxy",
 )
+
+
+def _is_intraday_trading_time(point_time: datetime) -> bool:
+    """判断时间点是否落在 A 股实际盘中交易时段。"""
+    current_time = point_time.time()
+    return (
+        A_SHARE_MORNING_OPEN <= current_time <= A_SHARE_MORNING_CLOSE
+        or A_SHARE_AFTERNOON_OPEN <= current_time <= A_SHARE_AFTERNOON_CLOSE
+    )
+
+
+_trade_date_set_cache: Optional[frozenset[str]] = None
+_trade_dates_cache: Optional[tuple[str, ...]] = None
+_trade_calendar_horizon = ""
+_trade_calendar_read_day = ""
+_trade_calendar_next_read = 0.0
+_trade_date_set_lock = threading.Lock()
+
+
+def _load_trade_dates(now: Optional[datetime] = None) -> tuple[str, ...]:
+    """每日在数据线程重读日历；远端未延展或暂不可用时保留旧表并定时重试。"""
+    global _trade_date_set_cache, _trade_dates_cache, _trade_calendar_horizon
+    global _trade_calendar_read_day, _trade_calendar_next_read
+
+    day = (now or datetime.now()).strftime("%Y%m%d")
+    with _trade_date_set_lock:
+        tick = time.monotonic()
+        if day == _trade_calendar_read_day and tick < _trade_calendar_next_read:
+            return _trade_dates_cache or ()
+        _trade_calendar_read_day = day
+        _trade_calendar_next_read = tick + REFRESH_INTERVAL
+        try:
+            table = _read_display_reference("clean/trade_cal.parquet", "load_clean_trade_cal")
+            if table is None or table.empty:
+                return _trade_dates_cache or ()
+            if "exchange" in table:
+                table = table.loc[table.exchange.eq("SSE")]
+            dates = table["cal_date"].astype(str)
+            if dates.empty or not dates.str.fullmatch(r"[0-9]{8}").all():
+                return _trade_dates_cache or ()
+            horizon = dates.max()
+            opened = tuple(sorted(dates[table["is_open"].eq(1)].unique()))
+        except (OSError, ValueError, KeyError, RuntimeError):
+            return _trade_dates_cache or ()
+        if opened and horizon >= _trade_calendar_horizon:
+            _trade_dates_cache, _trade_date_set_cache = opened, frozenset(opened)
+            _trade_calendar_horizon = horizon
+            if horizon >= day:
+                _trade_calendar_next_read = float("inf")
+        return _trade_dates_cache or ()
+
+
+def _load_trade_date_set(now: Optional[datetime] = None) -> frozenset[str]:
+    """更新后按集合判定开市，无有效日历时交由调用方使用工作日规则。"""
+    _load_trade_dates(now)
+    return _trade_date_set_cache or frozenset()
+
+
+def _get_cached_trade_date_set() -> Optional[frozenset[str]]:
+    """返回已加载的交易日集合；若尚未加载则返回 None。"""
+    return _trade_date_set_cache
+
+
+def _get_cached_trade_dates() -> Optional[tuple[str, ...]]:
+    """返回已加载的交易日列表；若尚未加载则返回 None。"""
+    return _trade_dates_cache
+
+
+def _is_trade_day(now: Optional[datetime] = None, allow_load: bool = False) -> bool:
+    """判断当前日期是否为交易日。
+
+    默认不在显示线程首帧触发交易日历加载，避免与数据线程导入过程互相阻塞。
+    """
+    current_dt = now or datetime.now()
+    trade_dates = _load_trade_date_set(current_dt) if allow_load else _get_cached_trade_date_set()
+    if trade_dates:
+        return current_dt.strftime("%Y%m%d") in trade_dates
+    return current_dt.weekday() < 5
+
+
+def _is_intraday_chart_window(now: Optional[datetime] = None) -> bool:
+    """判断是否处于盘中图显示窗口（交易日 9:30-15:00）。"""
+    current_dt = now or datetime.now()
+    if not _is_trade_day(current_dt):
+        return False
+    current_time = current_dt.time()
+    return INTRADAY_WINDOW_START <= current_time <= INTRADAY_WINDOW_END
+
+
+def _is_realtime_quote_window(now: Optional[datetime] = None) -> bool:
+    """判断当前是否处于可用实时行情窗口。"""
+    current_dt = now or datetime.now()
+    return _is_trade_day(current_dt) and _is_intraday_trading_time(current_dt)
+
+
+def _get_target_cycle_data_date(
+    now: Optional[datetime] = None,
+    allow_load: bool = False,
+) -> Optional[str]:
+    """返回当前应具备的最近一个交易日周期图数据日期。"""
+    current_dt = now or datetime.now()
+    today_str = current_dt.strftime("%Y%m%d")
+    trade_dates = _load_trade_dates(current_dt) if allow_load else _get_cached_trade_dates()
+
+    if trade_dates:
+        if today_str in trade_dates:
+            today_index = trade_dates.index(today_str)
+            if current_dt.time() >= INTRADAY_WINDOW_END:
+                return today_str
+            if today_index > 0:
+                return trade_dates[today_index - 1]
+            return None
+        return next(
+            (trade_date for trade_date in reversed(trade_dates) if trade_date < today_str),
+            None,
+        )
+
+    if current_dt.weekday() >= 5:
+        days_back = current_dt.weekday() - 4
+        return (current_dt - timedelta(days=days_back)).strftime("%Y%m%d")
+
+    if current_dt.time() >= INTRADAY_WINDOW_END:
+        return today_str
+
+    prev_business_days = 3 if current_dt.weekday() == 0 else 1
+    return (current_dt - timedelta(days=prev_business_days)).strftime("%Y%m%d")
 
 
 def _should_bypass_proxy_for_fetch() -> bool:
@@ -826,10 +953,7 @@ def _get_shenwan_industry_mapping() -> dict[str, str]:
         return cached_mapping
 
     try:
-        from src.lazybull.data import DataLoader, Storage
-
-        loader = DataLoader(storage=Storage(root_path=get_data_root()))
-        shenwan_industry = loader.load_shenwan_industry()
+        shenwan_industry = _read_display_reference("raw/shenwan_industry.parquet", "load_shenwan_industry")
         if shenwan_industry is None or shenwan_industry.empty:
             mapping: dict[str, str] = {}
         else:
@@ -842,7 +966,8 @@ def _get_shenwan_industry_mapping() -> dict[str, str]:
         mapping = {}
 
     with _industry_mapping_cache_lock:
-        _industry_mapping_cache[shenwan_level] = mapping
+        if mapping:
+            _industry_mapping_cache[shenwan_level] = mapping
     return mapping
 
 
@@ -865,10 +990,7 @@ def _get_shenwan_levels_mapping() -> dict[str, tuple[str, str, str]]:
 
     result: dict[str, tuple[str, str, str]] = {}
     try:
-        from src.lazybull.data import DataLoader, Storage
-
-        loader = DataLoader(storage=Storage(root_path=get_data_root()))
-        shenwan_industry = loader.load_shenwan_industry()
+        shenwan_industry = _read_display_reference("raw/shenwan_industry.parquet", "load_shenwan_industry")
         if shenwan_industry is not None and not shenwan_industry.empty:
             for _, row in shenwan_industry.iterrows():
                 ts_code = str(row.get('ts_code', '')).strip()
@@ -895,7 +1017,8 @@ def _get_shenwan_levels_mapping() -> dict[str, tuple[str, str, str]]:
         result = {}
 
     with _industry_levels_cache_lock:
-        _industry_levels_cache = result
+        if result:
+            _industry_levels_cache = result
     return result
 
 

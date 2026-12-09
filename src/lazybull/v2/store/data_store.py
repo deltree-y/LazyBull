@@ -90,7 +90,20 @@ class PanelDataStore:
     须自行在任务边界调用 ``reset_read_receipts()``(复核处置 reviewer1-P3-6)。
     """
 
+    def load_value_inputs(
+        self, day: str, columns: Sequence[str], *, include_ineligible: bool = False
+    ) -> pd.DataFrame:
+        """在统一数据根读取价值袖输入，先在完整日截面计算，再按用途选择行域。"""
+        from src.lazybull.features.builder import FeatureBuilder
+
+        if self._value_builder is None:
+            self._value_builder = FeatureBuilder(require_label=False, verbose=False)
+        return self._value_builder.build_value_inputs(
+            self._root, day, columns, include_ineligible=include_ineligible
+        )
+
     def __init__(self, data_root: Path | str = "data") -> None:
+        self._value_builder = None
         self._root = Path(data_root)
         self._manifest: Manifest | None = None
         self._lock = _WriteLock(self.features_dir / ".write.lock")

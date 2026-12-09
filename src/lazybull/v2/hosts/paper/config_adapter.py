@@ -165,7 +165,8 @@ _FLATTEN_SECTION_NAMES = frozenset(CONFIG_SECTION_NAMES) | {"extra"}
 #: ``capital_retention_ratio`` 有专属漂移告警（F19 处置，见 ``to_engine_kwargs``），
 #: 不再列入通用未消费键 debug 审计
 _KNOWN_UNCONSUMED_KEYS = frozenset(
-    {ENGINE_SWITCH_KEY, "weight_method", "capital_retention_ratio"}
+    {ENGINE_SWITCH_KEY, "weight_method", "capital_retention_ratio", "value_sleeve_version",
+     "a20_model_asof"}
 ) | frozenset(SECTION_DEFAULT_EXTRAS)
 
 
@@ -232,12 +233,36 @@ def load_paper_config(
     return flat
 
 
+def prepare_a20_config(flat: Mapping[str, Any]) -> dict[str, Any]:
+    """避免复制旧账户时静默混用数字模型号、交易约束或仓位算法。"""
+    from src.lazybull.v2.common.types import TradeDate
+    from src.lazybull.v2.sleeves.value.spec import A20_POLICY
+
+    conflicts = [k for k, value in A20_POLICY.items() if k in flat and flat[k] != value]
+    if conflicts:
+        raise PaperHostError(f"A2.0 配置与冻结配方冲突，请核对 {', '.join(conflicts)}")
+    asof = str(flat.get("a20_model_asof", ""))
+    try:
+        if str(TradeDate.from_str(asof)) != asof:
+            raise ValueError("日期须为八位 YYYYMMDD")
+    except ValueError as exc:
+        raise PaperHostError(f"A2.0 须用 a20_model_asof 指定训练截止日，收到 {asof!r}") from exc
+    return {**flat, **A20_POLICY, "a20_model_asof": asof}
+
+
 def resolve_engine(flat: Mapping[str, Any]) -> str:
     """engine 切换键解析（Q9；各入口解析规则成文见模块 docstring）。
 
     缺省 ⇒ ``"legacy"``；合法值 ``{legacy, v2}``；非法 ⇒ PaperHostError fail-fast。
     """
+    sleeve = flat.get("value_sleeve_version")
+    if sleeve is not None and sleeve != "A2.0":
+        raise PaperHostError(f"未知的 A 袖配置 value_sleeve_version={sleeve!r}")
+    if flat.get("a20_model_asof") is not None and sleeve != "A2.0":
+        raise PaperHostError("a20_model_asof 必须与 value_sleeve_version=A2.0 配套")
     raw = flat.get(ENGINE_SWITCH_KEY)
+    if sleeve == "A2.0" and str(raw).strip().lower() != ENGINE_V2:
+        raise PaperHostError("A2.0 账户须使用 engine=v2")
     if raw is None or str(raw).strip() == "":
         return ENGINE_LEGACY
     value = str(raw).strip().lower()

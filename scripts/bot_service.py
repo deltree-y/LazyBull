@@ -24,6 +24,7 @@ load_dotenv(project_root / ".env")
 
 import pandas as pd
 
+from src.lazybull.common.config import get_data_root, get_paper_root
 from src.lazybull.data import DataLoader, Storage
 from src.lazybull.paper import (
     PaperStorage,
@@ -363,7 +364,9 @@ class SimpleHandler(dts.AsyncChatbotHandler):
         trade_date = args[0] if args else pd.Timestamp.today().strftime("%Y%m%d")
         try:
             if resolve_entry_engine() == "v2":
-                text = format_v2_positions(trade_date, store=PaperStateStore())
+                text = format_v2_positions(
+                    trade_date, store=PaperStateStore(), data_root=Path(get_data_root())
+                )
             else:
                 text = format_positions_mobile(trade_date)
             self._safe_reply_markdown("持仓概览", text, incoming)
@@ -560,7 +563,7 @@ def main():
     # ChatbotMessage.TOPIC 就是 "/v1.0/im/bot/messages/get"
     client.register_callback_handler(dts.ChatbotMessage.TOPIC, SimpleHandler())
     _notify_startup()
-    print("启动中，等待消息...")
+    print(f"纸面账户 {Path(get_paper_root()).resolve()}，等待消息...")
     client.start_forever()
 
 

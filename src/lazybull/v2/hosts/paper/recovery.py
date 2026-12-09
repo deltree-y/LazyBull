@@ -25,6 +25,7 @@ from src.lazybull.v2.hosts.paper.instruction_projection import (
     _new_instruction_row,
 )
 from src.lazybull.v2.hosts.paper.state_store import GENERATION_INFO_KEY
+from src.lazybull.v2.hosts.paper.nav_valuation import published_sleeve_valuation
 
 
 class PaperHostRecoveryMixin:
@@ -36,10 +37,13 @@ class PaperHostRecoveryMixin:
         当日投影完整性由 ``_ensure_generation_complete`` 先行保证；同日重入与跨日推进前
         均可调用。此处仅补齐 ``runs/{run_kind}_{date}.json``（完整代发布标记）。
         """
-        if self.store.load_engine_state_blob() is None:
+        blob = self.store.load_engine_state_blob()
+        if blob is None:
             raise PaperHostError(f"权威快照缺失却要求补写记录（{corrected}），状态不一致")
+        state = loads_blob(blob)
         run_record = {
             "trade_date": corrected,
+            **published_sleeve_valuation(state.get(GENERATION_INFO_KEY) or {}, state["fields"]),
             "engine": self.engine_mode,
             "run_kind": run_kind,
             "note": "幂等补写：权威快照已含当日（崩溃在幂等记录写入前），未重跑；"
@@ -85,6 +89,19 @@ class PaperHostRecoveryMixin:
     # 半提交恢复（完整代核对重建；T2 评审处置）
     # ------------------------------------------------------------------
 
+    def _previous_board(self, corrected: str) -> dict[str, pd.DataFrame]:
+        raw = self.store.load_engine_state_blob()
+        if raw is None:
+            return {}
+        generation = loads_blob(raw)[GENERATION_INFO_KEY]
+        previous = generation["trade_date"]
+        if self._next_trade_date(previous) != corrected:
+            raise PaperHostError(
+                f"A2.0 纸面账户应从 {previous} 的下一交易日逐日推进，收到 {corrected}"
+            )
+        frame = pd.DataFrame(generation["a20_board"], columns=["ts_code", "score"])
+        return {previous: frame.assign(trade_date=previous)}
+
     def _ensure_generation_complete(self, authority_last: str) -> None:
         """完整代核对重建（半提交受控恢复；``_run_daily`` 分派前、整日写锁内执行）。
 
@@ -92,6 +109,15 @@ class PaperHostRecoveryMixin:
         account 族双状态校验委托 store ``check_consistency``（滞后修复/冲突上冒）；权威末代
         发布标记在分派前一律补齐，因此次日首次重启也不会留下永久半提交形态。
         """
+        raw = self.store.load_engine_state_blob()
+        generation = (loads_blob(raw).get(GENERATION_INFO_KEY) or {}) if raw else {}
+        previous_sleeve = generation.get("sleeve", {}).get("value_sleeve_version")
+        configured_sleeve = getattr(self, "resolved_model_versions", {}).get("value_sleeve_version")
+        if previous_sleeve != configured_sleeve:
+            raise PaperHostError(
+                f"纸面账户的 A 袖版本不符，快照 {previous_sleeve!r}、配置 {configured_sleeve!r}，"
+                "请核对独立账户目录"
+            )
         state = self.store.load_engine_state()
         if state is None:
             raise PaperHostError(
@@ -151,14 +177,15 @@ class PaperHostRecoveryMixin:
     ) -> List[str]:
         """恢复当日 NAV：已发布行保持不动，缺失才补建，配置漂移仅告警。"""
         existing_nav_row = self._load_day_nav_row(corrected)
-        if day_trades and existing_nav_row is None:
+        included = self._include_nav(day_trades)
+        if included and existing_nav_row is None:
             expected_nav_row = self._project_nav_row_from_state(state, corrected, day_trades)
             self.store.rewrite_day_nav(corrected, expected_nav_row)
             return ["nav"]
-        if not day_trades and existing_nav_row is not None:
+        if not included and existing_nav_row is not None:
             self.store.rewrite_day_nav(corrected, None)
             return ["nav(删除无成交日异常行)"]
-        if not day_trades or existing_nav_row is None:
+        if not included or existing_nav_row is None:
             return []
         initial = self.engine_kwargs.get("initial_capital")
         if initial is None:

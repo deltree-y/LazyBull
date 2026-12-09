@@ -156,7 +156,6 @@ def _render_error_screen(message: str) -> None:
 def _calc_rebalance_status() -> tuple[Optional[str], Optional[int]]:
     """计算下次调仓日期及剩余交易日。"""
     from src.lazybull.paper import PaperStorage
-    from src.lazybull.data import DataLoader, Storage
     from src.lazybull.trading.stagger import build_tranche_schedule_from_anchor
 
     rebalance_state = PaperStorage(
@@ -173,8 +172,7 @@ def _calc_rebalance_status() -> tuple[Optional[str], Optional[int]]:
     try:
         rebalance_freq_int = int(rebalance_freq)
         stagger_tranches = int(rebalance_state.get('stagger_tranches', 1))
-        loader = DataLoader(storage=Storage(root_path=get_data_root()))
-        trade_cal = loader.load_clean_trade_cal()
+        trade_cal = _read_display_reference("clean/trade_cal.parquet", "load_clean_trade_cal")
         if trade_cal is None:
             return None, None
 

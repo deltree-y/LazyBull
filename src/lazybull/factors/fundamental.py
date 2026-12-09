@@ -9,12 +9,24 @@
 - 对每个交易日，找到每只股票最近一次已公告的季报数据
 """
 
+from pathlib import Path
 from typing import Dict, List
+
+import numpy as np
 
 import pandas as pd
 from loguru import logger
 
-from .announcement_utils import build_latest_announcement_lookup_by_date
+from ..data.loader_announcement import load_report_versions, report_state_by_observation
+from .announcement_utils import (
+    EventState,
+    build_latest_announcement_lookup_by_date,
+    choose_revisions,
+    with_availability,
+)
+from .cashflow_quality import (
+    _build_ttm_table, _CUM_NUMERIC_COLS, _CLIP_FCF_YIELD, _MIN_ABS_TOTAL_MV_YUAN,
+)
 
 
 # 基本面因子列名
@@ -103,3 +115,96 @@ def build_fundamental_lookup_by_date(
     )
     logger.info(f"基本面日频查询表构建完成: {len(result_dict)} 个交易日")
     return result_dict
+
+
+FUNDAMENTAL = [field for field in FUNDA_COLS if field != "cf_nm"]
+CASHFLOW = ["ocf_to_revenue", "ocf_to_profit", "fcf_yield", "capex_to_ocf"]
+REPORT_AGES = ["fundamental_freshness_days", "cashflow_freshness_days"]
+RAW_FIELDS = [*FUNDAMENTAL, *CASHFLOW]
+INDUSTRY_FIELDS = [f"zscore_{name}" for name in RAW_FIELDS]
+SIZE_FIELDS = [f"{name}_sz" for name in INDUSTRY_FIELDS]
+FINANCE_FIELDS = INDUSTRY_FIELDS + SIZE_FIELDS
+
+
+def sparse_fields(frame: pd.DataFrame, columns: list[str]) -> EventState:
+    """逐字段保留最近已公开的有效报告期，并随值保留版本证据。"""
+    ordered = frame.sort_values(["_first", "_release", "end_date"], kind="stable")
+    codes = ordered["ts_code"]
+    periods = ordered["end_date"].astype(int)
+    selected: dict[str, pd.Series] = {}
+    for column in columns:
+        valid = ordered[column].notna()
+        greatest = periods.where(valid, 0).groupby(codes, sort=False).cummax()
+        use = valid & periods.eq(greatest)
+        for evidence, suffix in (
+            (column, ""),
+            ("_release", "_release"),
+            ("_first", "_first"),
+            ("end_date", "_end_date"),
+            ("update_flag", "_update_flag"),
+        ):
+            selected[column + suffix] = (
+                ordered[evidence].where(use).groupby(codes, sort=False).ffill()
+            )
+    states = pd.DataFrame(selected)
+    latest = periods.groupby(codes, sort=False).cummax()
+    for field in ("_release", "_first", "end_date", "update_flag", "_ambiguity"):
+        states[field] = ordered[field].where(periods.eq(latest)).groupby(codes, sort=False).ffill()
+    states["ts_code"] = codes
+    states["_effective"] = ordered["_first"]
+    # 时间线还保留晚到的旧报告期字段，它们可以填补已有状态的真实空缺。
+    return EventState(states, priority_period=False, effective="_effective")
+
+
+class FinancialSources:
+    def __init__(self, root: Path, calendar: pd.DatetimeIndex) -> None:
+        source = [c for c in FUNDAMENTAL if c != "cf_sales"] + ["q_ocf_to_sales"]
+        mandatory = ["ts_code", "ann_date", "end_date", "update_flag"]
+        fundamental = load_report_versions(root, "fina_indicator", mandatory + source)
+        fundamental = choose_revisions(fundamental, source, "ann_date")
+        fundamental["cf_sales"] = fundamental["q_ocf_to_sales"]
+        self.fundamental = sparse_fields(
+            with_availability(fundamental, "ann_date", calendar), FUNDAMENTAL
+        )
+        self._cashflow_at = report_state_by_observation(
+            root,
+            "cashflow",
+            mandatory + ["f_ann_date", "report_type", "comp_type", *_CUM_NUMERIC_COLS],
+            lambda rows: FinancialSources._cashflow_states(rows, calendar),
+        )
+
+    @staticmethod
+    def _cashflow_states(
+        raw: pd.DataFrame, calendar: pd.DatetimeIndex
+    ) -> tuple[EventState, EventState]:
+        # 合并报表口径，同日优先以供应商明确标识的修订版为准。
+        raw = raw.loc[raw["report_type"].isin(["1", "4", "5"])].copy()
+        raw["release"] = raw["f_ann_date"].fillna(raw["ann_date"])
+        raw = choose_revisions(raw, _CUM_NUMERIC_COLS, "release")
+        ttm = _build_ttm_table(raw)
+        prepared = with_availability(ttm, "avail_date", calendar)
+        return EventState(prepared), EventState(prepared.dropna(subset=["ocf_to_profit"]))
+
+    def raw_at(self, day: str, codes: pd.Index, size: pd.Series) -> pd.DataFrame:
+        date = pd.Timestamp(day)
+        fina = self.fundamental.at(date, codes)
+        cashflow_state, profit_state = self._cashflow_at(day)
+        cash = cashflow_state.at(date, codes)
+        profit = profit_state.at(date, codes)
+        market_yuan = size.reindex(codes) * 10000.0
+        cash["fcf_yield"] = (
+            cash["fcf"] / market_yuan.where(market_yuan.abs().ge(_MIN_ABS_TOTAL_MV_YUAN))
+        ).clip(*_CLIP_FCF_YIELD)
+        cash["ocf_to_profit"] = profit["ocf_to_profit"]
+        first = fina[[col for col in fina if col.endswith("_first")]]
+        first = pd.concat([first, cash["_first"], profit["_first"]], axis=1)
+        if first.gt(date).any().any():
+            raise ValueError(f"{day} 财务资料的首个可用日超出信号日")
+        ages = pd.DataFrame(
+            {
+                REPORT_AGES[0]: (date - fina["_release"]).dt.days,
+                REPORT_AGES[1]: (date - cash["_release"]).dt.days,
+            },
+            index=codes,
+        )
+        return pd.concat([fina[FUNDAMENTAL], cash[CASHFLOW], ages], axis=1)

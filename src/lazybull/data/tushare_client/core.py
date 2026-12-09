@@ -8,6 +8,7 @@ import time
 from typing import Dict, List, Optional
 
 import pandas as pd
+import requests
 import tushare as ts
 from loguru import logger
 
@@ -62,6 +63,7 @@ class ClientCoreMixin:
         retry_delay: Optional[float] = None,
         rate_limit: Optional[int] = None,
         verbose: bool = True,
+        official_https: bool = False,
     ):
         """初始化 TuShare 客户端
 
@@ -82,8 +84,10 @@ class ClientCoreMixin:
             )
 
         # 设置 token
-        ts.set_token(self.token)
-        self.pro = ts.pro_api()
+        self._official_https = official_https
+        if not official_https:
+            ts.set_token(self.token)
+        self.pro = ts.pro_api(self.token)
 
         # 配置参数
         defaults = get_tushare_settings()
@@ -172,7 +176,7 @@ class ClientCoreMixin:
                     self._rate_limit_wait(api_name, override_interval=override)
 
                 logger.debug(f"调用API: {api_name}, 参数: {kwargs}")
-                df = self.pro.query(api_name, fields=fields, **kwargs)
+                df = self._query_provider(api_name, fields, kwargs)
                 logger.debug(f"API {api_name} 返回 {len(df)} 条记录")
                 return df
 
@@ -213,36 +217,61 @@ class ClientCoreMixin:
             raise last_err
         return pd.DataFrame()
 
+    def _query_provider(self, api_name: str, fields: Optional[str], params: dict) -> pd.DataFrame:
+        """保留 SDK 调用，并支持正式 HTTPS JSON 端点逐页回执校验。"""
+        if not getattr(self, "_official_https", False):
+            return self.pro.query(api_name, fields=fields, **params)
+        payload = {
+            "api_name": api_name,
+            "token": self.token,
+            "params": params,
+            "fields": fields or "",
+        }
+        response = requests.post("https://api.tushare.pro", json=payload, timeout=(8, 45))
+        response.raise_for_status()
+        result = response.json()
+        if result["code"] != 0:
+            raise ValueError(f"{api_name} 来源错误 {result['code']}：{result.get('msg', '')}")
+        data = result["data"]
+        return pd.DataFrame(data["items"], columns=data["fields"])
+
     def _query_with_pagination(
         self,
         api_name: str,
         page_limit: int = 6000,
-        fields: Optional[str] = None,
-        max_pages: int = 100,
+        fields: Optional[str | list[str]] = None,
+        max_pages: int = 1000,
         **kwargs,
     ) -> pd.DataFrame:
-        """带分页的 API 调用（走 query 限频与限流重试），自动翻页获取全量数据。
-
-        适用于单日全市场等行数可能超过 TuShare 单次上限（6000）的查询，
-        如 daily_basic / moneyflow / stk_limit。终止条件为返回行数 < page_limit，
-        并以 max_pages 兜底防止不支持 offset 的接口死循环。
-        """
+        """按实际页长前进至空页，保留不同版本的原始行，接口截断时拒绝部分结果。"""
+        selected = fields.split(",") if isinstance(fields, str) and fields else list(fields or [])
+        if max_pages < 1 or page_limit < 1:
+            raise ValueError(f"{api_name} 分页上限须为正数")
         all_pages: List[pd.DataFrame] = []
+        seen = set()
         offset = 0
         for _ in range(max_pages):
             df = self.query(
-                api_name, fields=fields or "", limit=page_limit, offset=offset, **kwargs,
+                api_name,
+                fields=",".join(selected),
+                limit=page_limit,
+                offset=offset,
+                **kwargs,
             )
-            if df is None or len(df) == 0:
+            if df is None:
+                raise ValueError(f"{api_name} 返回无效响应，offset={offset}")
+            if selected and list(df.columns) != selected:
+                raise ValueError(f"{api_name} 返回字段与请求不符，offset={offset}")
+            if df.empty:
                 break
+            identities = set(pd.util.hash_pandas_object(df, index=False))
+            if identities <= seen:
+                raise ValueError(f"{api_name} 分页没有进展，offset={offset}")
+            seen.update(identities)
             all_pages.append(df)
-            if len(df) < page_limit:
-                break
-            offset += page_limit
+            offset += len(df)
         else:
-            logger.warning(
-                f"[{api_name}] 达到最大分页数 {max_pages}，数据可能未取完，请检查是否支持 offset 分页"
-            )
+            raise ValueError(f"{api_name} 达到最大分页数 {max_pages}，未取得空尾页")
         if not all_pages:
-            return pd.DataFrame()
-        return pd.concat(all_pages, ignore_index=True)
+            return pd.DataFrame(columns=selected)
+        return pd.concat(all_pages, ignore_index=True).drop_duplicates(ignore_index=True)

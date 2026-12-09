@@ -380,6 +380,18 @@ python scripts/paper_trade.py real
 python scripts/paper_trade.py real --ret-profit-only
 ```
 
+v2 价值袖默认使用 A2.0。批处理从原 WF 入口完成逐折训练、折外回测和最终模型拟合，默认模型截止日为 2026-10-31。新纸面账户位于 `data/paper_a20/`，起始现金 100 万元。[训练、发布和每日运行](docs/guide/v2_value_paper.md)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\batch\batch_v2_walk_forward.ps1
+python scripts/paper_trade.py publish-model --registry data/walk_forward/value_20261031/deploy/registry
+$env:LAZYBULL_PAPER_ROOT = (Resolve-Path .\data\paper_a20).Path
+python scripts/paper_trade.py model-info
+python scripts/bot_service.py
+```
+
+在批处理命令后加 `-PlanOnly` 可先查看窗口和行情覆盖。启动 Bot 后，首日在钉钉发送 `trade YYYYMMDD`，后续每个开市日收盘后发送 `trade next`。树莓派继续使用 `scripts/respi/lcd35_display.py`，其 SMB 配置指向新账户。
+
 **纸面交易特点：**
 - T0/T1 分离工作流（T0 收盘后生成信号，T1 执行调仓）
 - 完整的持久化（账户状态、交易记录、净值曲线）
@@ -2548,6 +2560,132 @@ class MyStrategy(Signal):
 ## 📄 License
 
 本项目采用 MIT 许可证 - 详见 [LICENSE](LICENSE) 文件
+
+---
+
+## P7 A 袖 v2 基线复现
+
+在 Windows 仓库根目录执行。使用本地冻结的 v2 panel 输入、归档模型及公司行为证据，训练需要可用 CUDA 的 XGBoost。
+
+```powershell
+python -X utf8 -m scripts.v2_p7.a_v2_baseline p7_a_step0_research --phase pilot
+python -X utf8 -m scripts.v2_p7.a_v2_baseline p7_a_step0_research
+```
+
+首条命令验证首折拟合、回放和重载打分。第二条继续完整历史折、尾段模型及两档连续现金账户，按各阶段回执核对并复用同一运行编号下的已完成产物。异常退出后，可在确认旧进程结束后以同一编号及 `--resume-after-interruption` 继续。研究产物位于 `data/reports/p7_a_full_source_rebuild_20261124/a_rebuild_v1/baseline_recovery/v2_panel/`，完成后的报告位于 `docs/reports/`。
+
+使用已交付的首轮模型修正基准时，指定父运行和冻结重放阶段。
+
+```powershell
+python -X utf8 -m scripts.v2_p7.a_v2_baseline p7_a_step0_20261206_r2 --phase repair-all --parent-run p7_a_step0_20261206_r1
+```
+
+入口验证父运行回执和逐种子权重，首折通过后继续全窗评分及两档独立连续账。运行目录包含两项修正的评分、资格、成交差异及同引擎折内重置对照。可用 `repair-pilot` 单独验证首折，或按 `repair-scores`、`repair-replay`、`repair-report` 继续已验证的分片。修正阶段新增拟合次数为零。
+
+第三轮使用本地原件重建财报、现金流和事件输入。按原配方逐折比较实际拟合及早停矩阵，再以冻结权重和重训权重分别回放同一份完整修正评分输入。两档本金各自全现金起步。
+
+```powershell
+python -X utf8 -m scripts.v2_p7.a_v2_step0_r3 all
+```
+
+同一命令可续跑已校验的第三轮分片，也可依次执行 `inputs`、`fit`、`scores`、`accounts`、`report`。每组最多拟合三个原种子，历史接缝复用第 14 组。阶段日志位于 `logs/`，评分、模型收据和账户位于 `p7_a_step0_20261206_r3`。
+
+组合筛选以同一修正资料分别重训干净对照和策略组合。`first` 跑 `split09` 至 `split11`，两档本金从 2023-06-05 独立起账。第一段两档通过同一预定门槛后，`extend` 才允许累计回放至 2026-10-29。
+
+```powershell
+python -X utf8 -m scripts.v2_p7.a_v2_joint_screen first
+python -X utf8 -m scripts.v2_p7.a_v2_joint_screen extend
+```
+
+同一阶段命令会校验并复用已封存的输入和种子权重。仅重放或复报时可加 `--inputs-ready` 使用已完成的输入。报告和运行证据分别写入 `docs/reports/` 和本节的研究目录。
+
+### A2.0 市值集中度的配对回放
+
+从项目根目录执行以下命令。首条用同一份 A2.0 日榜回放原组合和 70% 上限组合，逐窗核对原生账本。可用 `--scope 2026` 单独重放 2025 年底重训的固定模型账户。第二条读取全部九对账户，生成连续主窗、八个固定年度和历史压力段的净收益、回撤、同仓位现金对照及冻结判据的逐项结果。
+
+```powershell
+python -B -X utf8 -m scripts.v2_p7.a20_size_concentration_run
+python -B -X utf8 -m scripts.v2_p7.a20_size_concentration_readout
+```
+
+运行需要本地已封存的评分、模型收据、行情与公司行为资料。结果归档于 `data/reports/v2_a20_size_concentration_20261208/r02/`。[实验口径](docs/experiments/v2_a20_size_concentration_20261208.md) · [配对回放报告](docs/reports/v2_a20_size_concentration_20261208.md)
+
+### A2.1 存货周转率的披露年龄
+
+项目内封存了 A2.0 每日合格证券、TuShare 财务原件、行情和离岸人民币报价。以下命令依次生成字段及行业超额标签、计算配对与重训判据、核对实际因子列、估计股票对指数及汇率的历史暴露，并从原件复核结果。在已有研究面板和其他产物时可直接运行末条命令。
+
+```powershell
+python -B -X utf8 -m scripts.v2_p7.a21_age_panel
+python -B -X utf8 -m scripts.v2_p7.a21_age_readout
+python -B -X utf8 -m scripts.v2_p7.a21_factor_inventory
+python -B -X utf8 -m scripts.v2_p7.a21_market_context
+python -B -X utf8 -m scripts.v2_p7.a21_age_verify
+```
+
+产物目录为 `data/reports/v2_a21_inv_turn_age_20261208/`。四组行业超额收益均以小数存档，乘 100 后为百分点。研究袖编号、封存判据与结论分别登记。[版本索引](docs/guide/research_sleeve_versions.md) · [A2.1 协议](docs/experiments/v2_a21_inv_turn_age_20261208.md) · [A2.1 报告](docs/reports/v2_a21_inv_turn_age_20261208.md)
+
+### A2.2 与 A2.3 应收账款周转率的来源核验
+
+A2.2 将 TuShare 比率与同期报表金额对照。A2.3 仅用 TuShare 实际披露日历、合并利润表和资产负债表复算本期与上年同期周转率。两版共用 A2.0 每日可选证券，研究产物位于 `data/reports/v2_a22_receivables_20261208/`。
+
+以下命令在空的项目临时目录中装入登记输入，阻断计算阶段的网络访问，逐字节核对两个版本的逐股因子、覆盖和修订记录。正常运行后清理复算副本，核验收据写入研究产物目录。[结构化取数约定](docs/experiments/a_full_source_rebuild_structured_continuation_20261124.md) · [本轮来源更正](docs/experiments/v2_a22_a23_structured_sources_20261208.md)
+
+```powershell
+python -B -X utf8 -m scripts.v2_p7.a22_ar_structured_replay
+```
+
+A2.3 的后续三个入口依次核对三个历史截面、按主窗与八个固定窗计算行业超额收益差、从逐股名单复核汇总。2026 年固定窗绑定 A2.0 的 2025 年底重训评分。[研究报告](docs/reports/v2_a22_receivables_20261208.md)
+
+```powershell
+python -B -X utf8 -m scripts.v2_p7.a23_ar_cutoff
+python -B -X utf8 -m scripts.v2_p7.a23_ar_readout
+python -B -X utf8 -m scripts.v2_p7.a23_ar_verify
+```
+
+### A2.0 业绩预告与快报的模型输入核验
+
+这项审计把六列输入从 TuShare 结构化公告核对到 A2.0 的历史训练矩阵及逐日排名，提供同报告期替代披露后的沿用天数、前二十的旧值覆盖和三个预定截面的原榜复核。2026 年固定结果使用 2025 年底重训模型。下列命令用本地收据核验原始响应、矩阵统计、独立报告数量与逐股排名。[冻结口径](docs/experiments/v2_a20_earnings_input_audit_20261208.md) · [结果报告](docs/reports/v2_a20_earnings_input_audit_20261208.md)
+
+```powershell
+python -B -X utf8 -m scripts.v2_p7.a20_earnings_offline
+python -B -X utf8 -m scripts.v2_p7.a20_earnings_verify
+```
+
+### A2.4 快报利润同比与意外度
+
+A2.4 在 A2.0 的原列位上，以同一快报版本的本期和同期净利润计算同比百分比，再与同报告期预告中点求差。原模型组使用哪一列，就修正哪一列。实验使用本地 TuShare 结构化存档、原模型配方、三个种子和 100 万元原生现金账户。2026 年固定窗口用 2025 年底独立重训模型。[冻结协议](docs/experiments/v2_a24_express_units_20261208.md) · [双年化口径](docs/experiments/v2_a24_express_units_metrics_20261208.md)
+
+从项目根目录运行下列命令可核对已封存的矩阵、模型、日榜、逐笔账和裁决。机器可读证据放在 `data/reports/v2_a24_express_units_20261208/`。[连续、固定与压力段回放](docs/reports/v2_a24_express_units_20261208.md)
+
+```powershell
+python -B -X utf8 -m scripts.v2_p7.a24_verify
+```
+
+复建中间数据时依次运行 `scripts.v2_p7.a24_inputs`、`a24_days`、`a24_matrices`、`a24_train`、`a24_score_inputs`、`a24_scores` 模块，后五项同属 `scripts.v2_p7`。每阶段先核对已有收据。原账与修订账的回放入口为 `python -B -X utf8 -m scripts.v2_p7.a24_accounts A2.0` 和 `python -B -X utf8 -m scripts.v2_p7.a24_accounts A2.4`，用 `python -B -X utf8 -m scripts.v2_p7.a24_readout` 从现金账重算窗口及配对区间。
+
+### A2.0 弱周期的评分与成交归因
+
+从项目根目录执行下列命令，可核对封存日榜、三种子分数、两版账户换榜后的实际买单，以及弱周期按真实投入金额还原的损益。研究目录内保留从本地结构化原件重建输入和逐笔资金账的方法。[诊断口径](docs/experiments/v2_a20_weak_mechanisms_20261208.md) · [结果与复算顺序](docs/reports/v2_a20_weak_mechanisms_20261208.md)
+
+```powershell
+python -B -X utf8 data/reports/v2_a20_weak_mechanisms_20261208/verify.py
+```
+
+### A2.0 资格池与弱周期同日对照
+
+下面的命令从本地封存文件核对逐日资格、原榜、每层等权损益和同状态对照日期。结果覆盖 2019–2026 八个固定窗口，并将 2024 年 1 月三批和 2026 年末两批还原到真实买入金额。[事前口径](docs/experiments/v2_a20_pool_layers_20261208.md) · [逐层结果与复算顺序](docs/reports/v2_a20_pool_layers_20261208.md)
+
+```powershell
+python -B -X utf8 data/reports/v2_a20_pool_layers_20261208/verify.py
+```
+
+### A2.5 已确认金融股准入回放
+
+从项目根目录运行下列命令可复核每日新增资格、A2.0 原股三种子分数、两版前二十与实际成交，并从原生账重算净年化与回撤。2026 年固定账户采用 2025 年底重训权重。[预登记](docs/experiments/v2_a25_confirmed_finance_20261208.md) · [窗口、逐笔证据与重建顺序](docs/reports/v2_a25_confirmed_finance_20261208.md)
+
+```powershell
+python -B -X utf8 -m scripts.v2_p7.a25_verify
+```
 
 ---
 

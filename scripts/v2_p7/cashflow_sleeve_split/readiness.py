@@ -51,7 +51,7 @@ def value_spec_snapshot(root: Path) -> Dict[str, Any]:
     from src.lazybull.universe.domains import resolve_stock_domain
     from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-    sleeve = get_sleeve_spec("value")
+    sleeve = get_sleeve_spec("value", version="1")
     domain = resolve_stock_domain(sleeve.domain)
     return {
         "source": VALUE_SPEC_RELATIVE,

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping, Optional, Sequence
 
+from src.lazybull.v2.core.accounting.nav import cached_position_price
 from src.lazybull.v2.hosts.paper.instruction_projection import _yyyymmdd
 
 __all__ = [
@@ -29,6 +30,7 @@ __all__ = [
     "NavProjectionDayMissing",
     "build_valuation_preview",
     "nav_projection_divergence",
+    "published_sleeve_valuation",
     "same_value",
 ]
 
@@ -40,6 +42,20 @@ NAV_VALUE_TOLERANCE = 1e-6
 
 class NavProjectionDayMissing(RuntimeError):
     """nav.parquet 末行业务日在权威快照 ``portfolio_values`` 中不存在（结构性冲突）。"""
+
+
+def published_sleeve_valuation(generation: dict, fields: dict) -> dict:
+    """投影原生收盘估值，供正常发布、半提交补写和旧记录的本地读取共用。"""
+    sleeve = generation.get("sleeve", {})
+    if sleeve.get("value_sleeve_version") != "A2.0":
+        return dict(sleeve)
+    return {
+        **sleeve,
+        "nav": float(fields["portfolio_values"][-1]["portfolio_value"]),
+        "mark_prices": {
+            code: float(cached_position_price(pos)) for code, pos in fields["positions"].items()
+        },
+    }
 
 
 def build_valuation_preview(

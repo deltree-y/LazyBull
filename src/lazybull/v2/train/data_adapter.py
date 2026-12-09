@@ -134,6 +134,13 @@ class AdapterWatermarks:
 
 
 @dataclass(frozen=True)
+class PreparedWindow:
+    """逐日质量门及成熟标签已经过核对的拟合、早停与校准矩阵。"""
+
+    matrices: tuple
+
+
+@dataclass(frozen=True)
 class TrainingFrame:
     """适配输出：平铺 DataFrame（trade_date/ts_code 为列，镜像 cs_train 形态）+ 证据。
 

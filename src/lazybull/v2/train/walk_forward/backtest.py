@@ -39,6 +39,7 @@ class BacktestHostParams:
     kelly_max_leverage: float = 0.25
     stagger_tranches: int = 1
     enable_early_rebalance_on_empty: bool = True
+    price_lookback_days: int = 1
 
 
 def build_oos_backtest_kwargs(

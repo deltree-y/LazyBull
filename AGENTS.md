@@ -12,6 +12,7 @@
 - **语言/运行时**：Python 3.12，包管理用 Poetry（`pyproject.toml`），也可用 pip + `requirements.txt`。
 - **数据源**：TuShare Pro 为主（辅以 akshare、efinance）；Token 经 `.env` 的 `TS_TOKEN` 注入（python-dotenv 加载）。
 - 后续研究只选个人可免费使用或公开标价、历史回补和持续更新均可自动获取的数据；排除需询价、手工下载或导出的来源。详见 `CLAUDE.md` §5「新增研究数据的取得方式」。
+- A 袖因子池的输入、修订核对和测试期望值均须来自结构化 raw 或 TuShare 正式结构化接口。网页、PDF、截图、抄录及派生表一并排除。见 `CLAUDE.md` §5 与[已冻结的取数边界](docs/experiments/a_full_source_rebuild_structured_continuation_20261124.md)。
 - **交易边界前提**：只做 A 股**现货、非杠杆**交易。禁止引入期权、期货、融资融券、杠杆 ETF 等衍生品；不考虑打新等制度性随机收益。所有方案与收益/回撤评估都必须在此前提下进行。
 
 ## 2. 技术栈

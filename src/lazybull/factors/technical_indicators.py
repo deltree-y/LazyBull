@@ -3,6 +3,13 @@
 提供常见技术指标的计算：RSI、KDJ、MACD、布林带等
 """
 
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from uuid import uuid4
+
 import numpy as np
 import pandas as pd
 from typing import List
@@ -241,3 +248,127 @@ def calculate_bollinger_bands(df: pd.DataFrame, window: int = 20, num_std: float
     result = df_calc[['ts_code', 'trade_date', 'bb_middle', 'bb_upper', 'bb_lower', 'bb_width', 'bb_pct']].copy()
     
     return result
+
+
+MACD_STATE_VERSION = "macd_12_26_9_adjust_false_ignore_na_false_v1"
+
+
+def price_digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _advance(mean: np.ndarray, weight: np.ndarray, values: np.ndarray, span: int) -> None:
+    alpha = 2.0 / (span + 1)
+    initialized = np.isfinite(mean)
+    observed = np.isfinite(values)
+    weight[initialized] *= 1.0 - alpha
+    both = initialized & observed
+    mean[both] = (weight[both] * mean[both] + alpha * values[both]) / (weight[both] + alpha)
+    mean[observed & ~initialized] = values[observed & ~initialized]
+    weight[observed] = 1.0
+
+
+class MacdState:
+    """稳定证券键、三个均值及权重。按开市日身份检查追加与重复输入。"""
+
+    def __init__(self, calendar: list[str], calendar_origin: str) -> None:
+        self.calendar = calendar
+        self.calendar_origin = calendar_origin
+        self.n_days = 0
+        self.prefix = price_digest(f"{MACD_STATE_VERSION}:{calendar_origin}".encode())
+        self.last_input: str | None = None
+        self.registry: dict[str, int] = {}
+        self.means = np.full((3, 16384), np.nan, dtype="float64")
+        self.weights = np.ones_like(self.means)
+
+    def step(self, day: str, price: pd.Series, fingerprint: str) -> pd.Series:
+        if self.n_days and day == self.calendar[self.n_days - 1]:
+            if self.last_input != fingerprint:
+                raise ValueError(f"{day} 原件已变更，须从变更日前的有效检查点重放")
+            return self._on_codes(price.index)
+        if self.n_days == len(self.calendar) or day != self.calendar[self.n_days]:
+            raise ValueError(f"MACD 开市日顺序不符：{day}，已推进 {self.n_days} 日")
+        if not price.index.is_unique:
+            raise ValueError(f"{day} MACD 输入证券键重复")
+        for code in price.index:
+            self.registry.setdefault(code, len(self.registry))
+        count = len(self.registry)
+        if count > self.means.shape[1]:
+            extra = max(count, self.means.shape[1])
+            self.means = np.pad(self.means, ((0, 0), (0, extra)), constant_values=np.nan)
+            self.weights = np.pad(self.weights, ((0, 0), (0, extra)), constant_values=1.0)
+        daily = np.full(count, np.nan)
+        ids = [self.registry[code] for code in price.index]
+        daily[ids] = price.to_numpy(dtype="float64")
+        mean = self.means[:, :count]
+        weights = self.weights[:, :count]
+        _advance(mean[0], weights[0], daily, 12)
+        _advance(mean[1], weights[1], daily, 26)
+        _advance(mean[2], weights[2], mean[0] - mean[1], 9)
+        self.n_days += 1
+        self.last_input = fingerprint
+        self.prefix = price_digest(f"{self.prefix}:{fingerprint}".encode())
+        return self._on_codes(price.index)
+
+    def _on_codes(self, codes: pd.Index) -> pd.Series:
+        ids = [self.registry[code] for code in codes]
+        fast, slow, signal = self.means[:, ids]
+        return pd.Series(2.0 * (fast - slow - signal), index=codes, name="macd_hist")
+
+    def save(self, path: Path) -> None:
+        if not self.n_days:
+            raise ValueError("空状态无检查点")
+        keys = list(self.registry)
+        meta = {
+            "version": MACD_STATE_VERSION,
+            "calendar_origin": self.calendar_origin,
+            "calendar_prefix_sha256": price_digest(",".join(self.calendar[: self.n_days]).encode()),
+            "n_days": self.n_days,
+            "last_day": self.calendar[self.n_days - 1],
+            "last_input": self.last_input,
+            "prefix": self.prefix,
+        }
+        temporary = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
+        with temporary.open("wb") as stream:
+            np.savez_compressed(
+                stream,
+                metadata=json.dumps(meta),
+                codes=np.asarray(keys, dtype=str),
+                means=self.means[:, : len(keys)],
+                weights=self.weights[:, : len(keys)],
+            )
+        temporary.replace(path)
+
+    @classmethod
+    def load(
+        cls, path: Path, calendar: list[str], calendar_origin: str, expected_prefix: str
+    ) -> MacdState:
+        state = cls(calendar, calendar_origin)
+        with np.load(path, allow_pickle=False) as record:
+            meta = json.loads(str(record["metadata"]))
+            n_days = meta["n_days"]
+            if (
+                meta["version"] != MACD_STATE_VERSION
+                or meta.get("calendar_origin", meta.get("calendar_sha")) != calendar_origin
+                or not 0 < n_days <= len(calendar)
+                or calendar[n_days - 1] != meta["last_day"]
+                or meta["prefix"] != expected_prefix
+            ):
+                raise ValueError(f"MACD 检查点算法、日历或输入前缀无效：{path}")
+            calendar_digest = price_digest(",".join(calendar[:n_days]).encode())
+            if meta.get("calendar_prefix_sha256", calendar_digest) != calendar_digest:
+                raise ValueError(f"MACD 检查点开市日历前缀变化：{path}")
+            keys = record["codes"].tolist()
+            means, weights = record["means"], record["weights"]
+            if (
+                len(set(keys)) != len(keys)
+                or means.shape != (3, len(keys))
+                or weights.shape != means.shape
+            ):
+                raise ValueError(f"MACD 检查点证券键或均值权重形状无效：{path}")
+        capacity = max(len(keys), state.means.shape[1])
+        state.means = np.pad(means, ((0, 0), (0, capacity - len(keys))), constant_values=np.nan)
+        state.weights = np.pad(weights, ((0, 0), (0, capacity - len(keys))), constant_values=1.0)
+        state.registry = dict(zip(keys, range(len(keys)), strict=True))
+        state.n_days, state.last_input, state.prefix = n_days, meta["last_input"], meta["prefix"]
+        return state

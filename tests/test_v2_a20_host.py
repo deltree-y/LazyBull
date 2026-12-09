@@ -1,0 +1,226 @@
+"""独立 A2.0 账户用合成日截面经 Bot 交易入口生成指令及成交。"""
+
+import json
+
+import pandas as pd
+import pytest
+import yaml
+
+from scripts import bot_service
+from src.lazybull.v2.core.accounting.engine_state import loads_blob
+from src.lazybull.v2.hosts.paper import daily_assembly, entrypoints, factory
+from src.lazybull.v2.hosts.paper.config_adapter import (
+    PaperHostError,
+    prepare_a20_config,
+    resolve_engine,
+)
+from src.lazybull.v2.hosts.paper.state_store import PaperStateStore
+from tests.test_v2_p4_t2_factory import _CALENDAR_STRS, _CODES, _write_storage
+
+
+class FakeModel(factory.MLSignal):
+    def __init__(self):
+        self.top_n = 20
+
+    feature_columns = ["ret_1"]
+    input_columns = ["ret_1", "age_days"]
+    model_asof = "20260630"
+    model_version = 7
+    model_sha256 = "b" * 64
+
+    @staticmethod
+    def rank(day, inputs):
+        table = inputs.sort_values("ret_1", ascending=False)
+        return table.dropna(subset=["ret_1"]).assign(score=lambda df: df.ret_1)
+
+
+@pytest.fixture
+def account(tmp_path, monkeypatch):
+    data = tmp_path / "shared_data"
+    _write_storage(data)
+    root = tmp_path / "paper" / "separate"
+    root.mkdir(parents=True)
+    config = {
+        "extra": {
+            "engine": "v2",
+            "value_sleeve_version": "A2.0",
+            "a20_model_asof": FakeModel.model_asof,
+        },
+        "paper_trade": {"initial_capital": 1_000_000},
+    }
+    (root / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.setattr(factory.MLSignal, "from_published", lambda path: FakeModel())
+    monkeypatch.setattr(daily_assembly, "require_market_close", lambda day, now: None)
+    monkeypatch.setattr(entrypoints, "ensure_value_day", lambda root, day: None)
+    monkeypatch.setattr(factory, "get_data_root", lambda: str(data))
+    monkeypatch.setattr("src.lazybull.v2.hosts.paper.state_store.get_paper_root", lambda: str(root))
+    monkeypatch.setattr(
+        factory,
+        "_resolve_data_faces",
+        lambda _data, _storage, _loader, verbose: _data_faces(data, verbose),
+    )
+
+    def inputs(path, day, columns):
+        assert path.root == data and columns == FakeModel.input_columns
+        return pd.DataFrame(
+            {
+                "trade_date": day,
+                "ts_code": _CODES,
+                "ret_1": range(1, len(_CODES) + 1),
+                "age_days": 1,
+            }
+        )
+
+    monkeypatch.setattr(factory.PanelDataStore, "load_value_inputs", inputs)
+    return root, data
+
+
+def _data_faces(data, verbose):
+    from src.lazybull.data import DataLoader, Storage
+
+    store = Storage(root_path=str(data))
+    return store, DataLoader(storage=store, verbose=verbose)
+
+
+def test_bot_uses_a20_and_executes_next_day(account):
+    root, _ = account
+    first, second = _CALENDAR_STRS[:2]
+    assert entrypoints.resolve_entry_engine() == "v2"
+    text = entrypoints.format_v2_model_info()
+    assert "A2.0" in text and FakeModel.model_asof in text and FakeModel.model_sha256 in text
+    receipt, corrected = bot_service.execute_trade(first)
+    assert corrected == first and first in receipt
+    store = PaperStateStore(root_path=str(root))
+    marker = store.load_run_record("t1", first)
+    assert marker["value_sleeve_version"] == "A2.0"
+    assert marker["model_version"] == 7 and marker["instructions_count"] > 0
+    assert store.load_account()["cash"] == 1_000_000
+    first_nav = pd.read_parquet(root / "nav" / "nav.parquet")
+    assert len(first_nav) == 1 and first_nav["nav"].iloc[0] == 1.0
+    generation = loads_blob(store.load_engine_state_blob())["paper_generation"]
+    assert generation["a20_board"][0][0] == _CODES[-1]
+    assert generation["sleeve"]["a20_model_sha256"] == FakeModel.model_sha256
+    bot_service.execute_trade(second)
+    filled = store.load_run_record("t1", second)
+    assert filled["fills_count"] > 0
+    before = store.load_engine_state_blob()
+    positions = loads_blob(before)["fields"]["positions"]
+    assert filled["mark_prices"] == {code: pos["last_known_price"] for code, pos in positions.items()}
+    (root / "runs" / f"t1_{second}.json").unlink()
+    assert (
+        bot_service.execute_trade(second)[1] == second and store.load_engine_state_blob() == before
+    )
+    recovered = store.load_run_record("t1", second)
+    assert recovered["mark_prices"] == filled["mark_prices"]
+    assert recovered["nav"] == filled["nav"]
+
+
+def test_account_continuity_keeps_previous_model_board(account, monkeypatch):
+    root, data = account
+    first, second, third = _CALENDAR_STRS[:3]
+    bot_service.execute_trade(first)
+    store = PaperStateStore(root_path=str(root))
+    original = store.load_engine_state_blob()
+    with pytest.raises(PaperHostError, match="下一交易日"):
+        bot_service.execute_trade(third)
+    assert store.load_engine_state_blob() == original
+    model = FakeModel()
+    model.model_sha256 = "c" * 64
+    model.model_version = 8
+    model.model_asof = first
+    config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+    config["extra"]["a20_model_asof"] = first
+    (root / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.setattr(factory.MLSignal, "from_published", lambda path: model)
+    host = factory.create_paper_host(store=store, data_root=str(data))
+    previous = host._previous_board(second)[first]
+    assert list(previous.ts_code) == [
+        s for s, _ in loads_blob(original)["paper_generation"]["a20_board"]
+    ]
+    host.run_t1(second)
+    assert store.load_run_record("t1", first)["a20_model_sha256"] == FakeModel.model_sha256
+    assert store.load_run_record("t1", second)["a20_model_sha256"] == model.model_sha256
+
+
+def test_a20_missing_input_then_valid_no_board(account, monkeypatch):
+    root, _ = account
+    day = _CALENDAR_STRS[0]
+    store = PaperStateStore(root_path=str(root))
+
+    def absent(*args):
+        raise FileNotFoundError("结构化分区尚未到达")
+
+    monkeypatch.setattr(factory.PanelDataStore, "load_value_inputs", absent)
+    with pytest.raises(PaperHostError, match="结构化分区尚未到达"):
+        bot_service.execute_trade(day)
+    assert store.load_engine_state_blob() is None
+    assert (root / "runs" / f"gap_{day}.json").is_file()
+    monkeypatch.setattr(
+        factory.PanelDataStore,
+        "load_value_inputs",
+        lambda *args: pd.DataFrame(
+            {
+                "ret_1": [float("nan")],
+                "age_days": [3],
+                "trade_date": [day],
+                "ts_code": [_CODES[0]],
+            }
+        ),
+    )
+    bot_service.execute_trade(day)
+    assert store.load_account()["cash"] == 1_000_000
+    assert not store.load_account()["positions"]
+    report = json.loads((root / "runs" / f"readiness_{day}.json").read_text(encoding="utf-8"))
+    assert report["ok"] and "合格 1，入榜 0" in report["derived_family_note"]
+
+
+@pytest.mark.parametrize(
+    "key,value", [("model_version", 24022), ("position_sizing", "kelly"), ("max_per_industry", 5)]
+)
+def test_reject_old_account_config(key, value):
+    with pytest.raises(PaperHostError, match=key):
+        prepare_a20_config({"a20_model_asof": "20261031", key: value})
+
+
+def test_reject_misrouted_sleeve():
+    with pytest.raises(PaperHostError, match="engine=v2"):
+        resolve_engine({"value_sleeve_version": "A2.0"})
+    with pytest.raises(PaperHostError, match="未知"):
+        resolve_engine({"value_sleeve_version": "A2.1"})
+
+
+def test_same_day_requires_shanghai_close():
+    close = pd.Timestamp("2026-12-09T07:00:00Z")
+    with pytest.raises(ValueError, match="15:00"):
+        daily_assembly.require_market_close("20261209", close - pd.Timedelta(seconds=1))
+    daily_assembly.require_market_close("20261209", close)
+
+
+def test_corrupt_source_aborts_without_new_generation(account, monkeypatch):
+    root, _ = account
+    day = _CALENDAR_STRS[0]
+
+    def corrupt(*args):
+        raise ValueError("截面证券重复")
+
+    monkeypatch.setattr(factory.PanelDataStore, "load_value_inputs", corrupt)
+    with pytest.raises(PaperHostError, match="截面证券重复"):
+        bot_service.execute_trade(day)
+    assert PaperStateStore(root_path=str(root)).load_engine_state_blob() is None
+
+
+def test_daily_nav_without_fills_and_recovery(account, monkeypatch):
+    root, _ = account
+    first, second = _CALENDAR_STRS[:2]
+    empty = pd.DataFrame(columns=["trade_date", "ts_code", "ret_1", "age_days"])
+    monkeypatch.setattr(factory.PanelDataStore, "load_value_inputs", lambda *args: empty)
+    bot_service.execute_trade(first)
+    nav_path = root / "nav/nav.parquet"
+    nav_path.unlink()
+    bot_service.execute_trade(first)
+    bot_service.execute_trade(second)
+    bot_service.execute_trade(second)
+    nav = pd.read_parquet(nav_path)
+    assert nav.trade_date.tolist() == [first, second]
+    assert nav.total_value.tolist() == [1_000_000, 1_000_000]
+    assert nav.nav.tolist() == [1.0, 1.0]

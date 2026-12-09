@@ -333,7 +333,7 @@ def build_model_config() -> Any:
     from src.lazybull.v2.common.types import ModelConfig
     from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-    sleeve = get_sleeve_spec("value")
+    sleeve = get_sleeve_spec("value", version="1")
     hyper = dict(sleeve.hyperparams)
     hyper["n_estimators"] = RESOLVED_N_ESTIMATORS
     return ModelConfig(
@@ -363,7 +363,7 @@ def build_main_board_codes(root: Path) -> set:
     stock_basic = loader.load_stock_basic()
     if stock_basic is None or len(stock_basic) == 0:
         raise TrainingError("无法加载 stock_basic（域股票池构建失败）")
-    markets = tuple(domain_market_whitelist(get_sleeve_spec("value").domain))
+    markets = tuple(domain_market_whitelist(get_sleeve_spec("value", version="1").domain))
     return _build_main_board_codes(stock_basic, markets=markets)
 
 

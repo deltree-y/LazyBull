@@ -40,18 +40,111 @@ import hashlib
 import json
 import os
 import subprocess
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional, Sequence
 
+import joblib
 from loguru import logger
-
+from src.lazybull.v2.common.model_registry import model_file_digest, verify_model_manifest
 from src.lazybull.v2.store.store_identity import (
     InputIdentityDriftError,
     environment_identity,
     file_identity,
     verify_file_identities,
 )
+
+
+def write_batch_record(path: Path, record: dict) -> None:
+    """由批次写锁串行提交，崩溃时原记录保持完整。"""
+    temporary = path.with_suffix(".partial")
+    temporary.write_text(json.dumps(record, ensure_ascii=False), encoding="utf8")
+    temporary.replace(path)
+
+
+def batch_receipt(root: Path) -> dict:
+    files = [*sorted((root / "folds").glob("split*/*")), *sorted((root / "walk_forward/raw").glob("*"))]
+    files.append(root / "data_state.json")
+    return {
+        "model": verify_model_manifest(root / "deploy/registry"),
+        "results": {p.relative_to(root).as_posix(): model_file_digest(p) for p in files if p.is_file()},
+    }
+
+
+@contextmanager
+def training_batch(root: Path, plan: dict, project: Path, data: Path):
+    """串行写入同一单训或 WF 批次，完成前后核验实际模型、输入源和参数。"""
+    from src.lazybull.v2.store.write_lock import _WriteLock
+
+    root.mkdir(parents=True, exist_ok=True)
+    with _WriteLock(root / ".write.lock"):
+        pin = {**plan, "source_stamp": batch_input_stamp(project, data)}
+        receipt = root / "plan.json"
+        if receipt.exists() and json.loads(receipt.read_text(encoding="utf8")) != pin:
+            raise ValueError(f"输入或参数变化，请使用新批次编号 {root.name}")
+        if not receipt.exists():
+            write_batch_record(receipt, pin)
+        complete = root / "complete.json"
+        if complete.exists():
+            if batch_receipt(root) != json.loads(complete.read_text(encoding="utf8")):
+                raise ValueError(f"已完成部署模型收据变化 {root}")
+            yield True
+            return
+        yield False
+        if batch_input_stamp(project, data) != pin["source_stamp"]:
+            raise ValueError(f"运行期间输入或代码变化 {root.name}")
+        write_batch_record(complete, batch_receipt(root))
+
+
+def batch_input_stamp(project: Path, data_root: Path) -> str:
+    """锁定断点恢复所见的行情/特征文件目录与代码，实收日表另存内容摘要。"""
+    digest = hashlib.sha256()
+    for name in ("raw", "clean", "features/cs_train", "features/cs_infer"):
+        for path in sorted((data_root / name).rglob("*.parquet")):
+            stat = path.stat()
+            digest.update(f"{path.relative_to(data_root)} {stat.st_size} {stat.st_mtime_ns}\n".encode())
+    for folder in ("src/lazybull", "scripts"):
+        for path in sorted((project / folder).rglob("*.py")):
+            digest.update(f"{path.relative_to(project)} {model_file_digest(path)}\n".encode())
+    return digest.hexdigest()
+
+
+def restore_fold(root: Path, index: int, registry: Path) -> dict | None:
+    """复核已提交的预测和模型再返回原生统计；未完成的折重新训练。"""
+    path = root / "folds" / f"split{index:02d}"
+    if not path.is_dir():
+        return None
+    record = json.loads((path / "receipt.json").read_text(encoding="utf8"))
+    artifact = path / "result.joblib"
+    if model_file_digest(artifact) != record["result_sha256"]:
+        raise ValueError(f"折断点结果摘要变化 {artifact}")
+    model = verify_model_manifest(registry / "published" / f"v{record['model_version']}")
+    if model != record["model"]:
+        raise ValueError(f"折断点模型收据变化 {path}")
+    return joblib.load(artifact)
+
+
+def checkpoint_fold(root: Path, result: dict, registry: Path) -> None:
+    import psutil
+
+    parent = root / "folds"
+    parent.mkdir(exist_ok=True)
+    version = result["model_version"]
+    with TemporaryDirectory(dir=parent) as stage:
+        location = Path(stage) / "fold"
+        location.mkdir()
+        artifact = location / "result.joblib"
+        joblib.dump(result, artifact, compress=3)
+        record = {
+            "model_version": version,
+            "model": verify_model_manifest(registry / "published" / f"v{version}"),
+            "result_sha256": model_file_digest(artifact),
+            "process_peak_working_set_bytes": getattr(psutil.Process().memory_info(), "peak_wset", None),
+        }
+        (location / "receipt.json").write_text(json.dumps(record), encoding="utf8")
+        location.rename(parent / f"split{result['split_index']:02d}")
 
 # 数据态快照覆盖的关键 raw 数据集（离线训练主链路依赖，目录列举成本可忽略）
 _DATA_STATE_RAW_DATASETS = (

@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
 """袖子 A（value）规格实例——价值截面模型，现范式迁移（架构 §4.3）。
 
-取值 = 裁决后的生产默认配置（逐字段来源见 P3 规划 §18.2 表）：
-``scripts/batch/batch_walk_forward.ps1`` 现行默认 + ``universe/domains.py``
-域定义 + ``v2/core/signal/ml_signal.py`` 生产过滤默认。MVP 只做等价复刻，
-特征瘦身等改动属迁移后的预登记实验，不在规格中顺手调整。
+当前版本 2 使用 A2.0 的维护时钟、完整截面及配对表示。冻结的 P3 规格 1
+保留原批处理参数与特征列序，供历史验收按版本引用。
 """
 
+from dataclasses import replace
+
+from src.lazybull.v2.common.model_schema import VALUE_FEATURE_CANDIDATES
 from src.lazybull.v2.sleeves.spec import SleeveSpec
 from src.lazybull.v2.sleeves.value.feature_columns import VALUE_FEATURE_COLUMNS
 
-__all__ = ["VALUE_SLEEVE_SPEC"]
+__all__ = ["VALUE_SLEEVE_SPEC", "P3_VALUE_SLEEVE_SPEC"]
 
 #: 袖子 A 标签定义（生产：neu_y_ret_20 回归 + 截面 zscore，纯行业中性标签 blend=0）
 _VALUE_LABEL_SPEC = {
@@ -90,7 +91,7 @@ _VALUE_HYPERPARAMS = {
 }
 
 #: 袖子 A 规格（注册唯一入口 = ``v2/sleeves/_registry.py``）
-VALUE_SLEEVE_SPEC = SleeveSpec(
+P3_VALUE_SLEEVE_SPEC = SleeveSpec(
     sleeve_id="value",
     spec_version=1,
     model_family="stock_selection",
@@ -109,3 +110,39 @@ VALUE_SLEEVE_SPEC = SleeveSpec(
     exclude_financial=True,
     signal_impl="src.lazybull.v2.core.signal.ml_signal.MLSignal",
 )
+
+# 当前价值袖使用维护时钟。历史 P3 验收显式绑定规格 1 及其候选列序。
+VALUE_SLEEVE_SPEC = replace(
+    P3_VALUE_SLEEVE_SPEC,
+    spec_version=2,
+    research_version="A2.0",
+    industry_clock="maintenance",
+    macd_start="20050104",
+    feature_columns=VALUE_FEATURE_CANDIDATES,
+    feature_recipe={**_VALUE_FEATURE_RECIPE, "version": 2},
+    label_spec={**_VALUE_LABEL_SPEC, "version": 2},
+)
+
+# 研究日榜的执行指纹，与冻结原生账户对应。账户本金独立配置。
+A20_POLICY = {
+    "model_version": None,
+    "model_version_b": None,
+    "top_n": 20,
+    "rebalance_freq": 20,
+    "stagger_tranches": 2,
+    "horizon": 20,
+    "max_per_industry": None,
+    "max_weight_per_stock": 0.15,
+    "position_sizing": "half_kelly",
+    "kelly_vol_window": 60,
+    "kelly_max_leverage": 0.2,
+    "min_buy_value_ratio": 0.2,
+    "buy_price": "close",
+    "sell_price": "open",
+    "stop_loss_enabled": False,
+    "enable_early_rebalance_on_empty": True,
+    "downside_penalty": 0.0,
+    "universe": "mainboard",
+    "exclude_st": True,
+    "min_list_days": 365,
+}

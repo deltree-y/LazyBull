@@ -3,7 +3,9 @@
 提供确保 raw/clean 数据存在的封装函数，按模块边界分层处理依赖
 """
 
+import json
 import math
+from pathlib import Path
 from typing import Optional, Tuple
 
 import pandas as pd
@@ -532,3 +534,93 @@ def _ensure_basic_clean_data(storage: Storage, cleaner: DataCleaner) -> None:
     if stock_basic_raw is not None:
         stock_basic_clean = cleaner.clean_stock_basic(stock_basic_raw)
         storage.save_clean(stock_basic_clean, "stock_basic", is_force=True)
+
+
+def _ensure_value_history(
+    storage: Storage, client: TushareClient, calendar: list[str], day: str
+) -> tuple[dict[str, int], dict[str, int]]:
+    from .structured_sync import history_gaps, sync_listings, sync_market
+
+    older, recent = history_gaps(storage.root_path, calendar, day)
+    for stamp in older:
+        sync_market(storage.root_path, client, stamp, families=("daily", "adj_factor"))
+    loader, cleaner = DataLoader(storage), DataCleaner()
+    for stamp in [*recent, day]:
+        market = sync_market(storage.root_path, client, stamp)
+        sync_listings(storage, client, stamp)
+        if not ensure_clean_data_for_date(storage, loader, cleaner, client, stamp):
+            raise ValueError(f"{stamp} 已取得原始行情但日线清洗失败")
+    return market, {"macd_repaired_days": len(older), "window_repaired_days": len(recent)}
+
+
+def ensure_value_day(data_root: Path, day: str, client: Optional[TushareClient] = None) -> Path:
+    """Bot 和数据协调器共用日更入口；完成结构化来源更新后发布该日资料回执。"""
+    from src.lazybull.data.market_history import market_calendar
+    from src.lazybull.data.structured_sync import (
+        EVENT_APIS,
+        daily_identities,
+        event_start,
+        extend_calendar,
+        sync_event,
+        sync_industry,
+        sync_statement_releases,
+    )
+    from src.lazybull.v2.common.types import TradeDate
+    from src.lazybull.v2.store.panel_builder import build_value_base
+    from src.lazybull.v2.store.write_lock import _WriteLock
+
+    TradeDate.from_str(day)
+    root = Path(data_root)
+    folder = root / "features/value_daily_ready"
+    folder.mkdir(parents=True, exist_ok=True)
+    receipt = folder / f"{day}.json"
+    with _WriteLock(folder / ".write.lock"):
+        if receipt.is_file():
+            data = json.loads(receipt.read_bytes())
+            if (
+                data["day"] != day
+                or set(data["announcements"]) != set(EVENT_APIS)
+                or data["daily_identities"] != daily_identities(root, day)
+            ):
+                raise ValueError(f"当日资料回执损坏 {receipt}")
+            return receipt
+        storage = Storage(root_path=str(root))
+        if client is None:
+            client = TushareClient(official_https=True)
+        extend_calendar(storage, client, day)
+        calendar = market_calendar(root)
+        if day not in calendar:
+            raise ValueError(f"{day} 不是 SSE 开市日")
+        market, history = _ensure_value_history(storage, client, calendar, day)
+        counts, observed_revisions = {}, {}
+        checked = pd.Timestamp.now(tz="Asia/Shanghai")
+        for family in EVENT_APIS:
+            first = event_start(storage, family, day)
+            counts[family] = sync_event(root, client, family, first, day)
+            if first <= day and family in {"income", "cashflow"}:
+                new, observed_revisions[family] = sync_statement_releases(
+                    storage, client, family, first, day, checked.strftime("%Y%m%d")
+                )
+                counts[family] += new
+            if first <= day:
+                storage.save_sync_watermark(family, day)
+        industry = sync_industry(root, client)
+        if not any(
+            (storage.features_path / group / f"{day}.parquet").is_file()
+            for group in ("cs_infer", "cs_train")
+        ):
+            build_value_base(root, day)
+        details = {
+            "day": day,
+            "daily": market,
+            "history": history,
+            "announcements": counts,
+            "industry": industry,
+            "checked_at": checked.isoformat(),
+            "observed_revisions": observed_revisions,
+            "daily_identities": daily_identities(root, day),
+        }
+        temporary = receipt.with_suffix(".tmp")
+        temporary.write_text(json.dumps(details, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(receipt)
+    return receipt

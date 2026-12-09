@@ -168,7 +168,8 @@ def _render(state: DisplayState) -> None:
             (0, 0, "持仓市值", _fmt_wan(mkt_val), COLOR_TEXT, font_val),
             (0, 1, "浮盈率", _fmt_pct(flt_pct), _pct_color(flt_pct), font_val),
             (0, 2, "持仓/仓位", f"{pos_count}/{pos_ratio}%", COLOR_TEXT, font_val_sm),
-            (1, 0, "总资产", _fmt_wan(total_ast), COLOR_TEXT, font_val),
+            (1, 0, "A2.0 总资产" if summary.get("a20_model_asof") else "总资产",
+             _fmt_wan(total_ast), COLOR_TEXT, font_val),
             (1, 1, "总盈亏率", _fmt_pct(gain_pct), _pct_color(gain_pct), font_val),
             (1, 2, "年化收益", annual_return_text, _pct_color(ann_pct), annual_return_font),
         ]

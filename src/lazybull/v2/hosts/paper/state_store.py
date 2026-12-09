@@ -105,7 +105,7 @@ trades/nav 投影的持久原料（T2 评审 P1 修复：②③ 已写、④⑤ 
   （PendingOrder）无槽位/权重概念 ⇒ 补位买入 ``target_weight`` 恒 0.0、``replacement_slot_code`` 恒 ``""``
   （槽位追溯由订单 (stock, action) 键承载）、``reason`` ← last_reason（缺省 "延迟订单"）；买入股数 =
   ``compute_lot_shares(target_value, price)``。
-- nav.parquet 跳空语义保持：仅在有成交日由宿主供给 nav_row 追加；无成交日不写。
+- nav.parquet 追加宿主提供的日终估值。历史账户交易日有成交时记账，A2.0 账户逐日记账。
 
 只读过渡依赖登记：``common.config.get_paper_root``（root_path=None 默认根解析；影子臂/测试一律显式传
 隔离根）。指令投影纯函数族（含 ``common.constants.SHARE_LOT_SIZE`` /

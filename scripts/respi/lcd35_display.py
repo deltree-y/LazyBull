@@ -40,6 +40,7 @@ _COMPONENT_MODULES = [
     "industry",
     "charting",
     "system_io",
+    "market_quotes",
     "data_pipeline",
     "state",
     "rendering",

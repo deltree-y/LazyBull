@@ -1,8 +1,8 @@
 ﻿# -*- coding: utf-8 -*-
 """特征构建编排器（builder 子包门面）。
 
-FeatureBuilder 由 cache / orchestration / helpers / factors 四个 mixin 组合而成；
-静态函数拆分至 static_core / static_extra，供串行与并行路径共用。
+FeatureBuilder 组合缓存、单日编排、因子与价值袖日截面。
+静态计算由串行与并行路径共用。
 """
 
 from .cache import FeatureCacheMixin
@@ -25,10 +25,15 @@ from .static_extra import (
     _apply_filters_static,
     _attach_risk_factors_static,
 )
+from .value_section import ValueSectionMixin
 
 
 class FeatureBuilder(
-    FeatureCacheMixin, FeatureOrchestrationMixin, FeatureHelpersMixin, FeatureFactorsMixin
+    FeatureCacheMixin,
+    FeatureOrchestrationMixin,
+    FeatureHelpersMixin,
+    FeatureFactorsMixin,
+    ValueSectionMixin,
 ):
     """特征构建编排器（缓存管理 + 单日构建编排 mixin 组合）。"""
 

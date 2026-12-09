@@ -10,6 +10,10 @@
 - 股东人数下降 → 筹码集中 → 看多信号
 """
 
+from itertools import groupby
+from operator import itemgetter
+
+from .announcement_utils import date_only_availability
 from typing import Dict, List, Tuple
 
 import numpy as np
@@ -113,3 +117,28 @@ def build_holder_lookup_by_date(
         end_col="end_date",
         log_name="股东人数",
     )
+
+
+def holder_events(raw: pd.DataFrame, calendar: tuple[str, ...]) -> pd.DataFrame:
+    """逐次更新当时可见的本期及两个比较期，处理后来修订的比较基数。"""
+    raw = raw.dropna(subset=["end_date", "holder_num"])
+    raw = date_only_availability(raw, calendar)
+    by = ["ts_code", "first_day", "ann_date", "end_date"]
+    records = raw.groupby(by).holder_num.agg(["first", "nunique"]).reset_index()
+    records["value"] = records["first"].where(records["nunique"].eq(1))
+    rows = []
+    for code, events in groupby(
+        records[[*by, "value"]].itertuples(index=False, name=None), key=itemgetter(0)
+    ):
+        history = {}
+        for effective, batch in groupby(events, key=itemgetter(1)):
+            for _, _, release, period, value in batch:
+                history[period] = release, value
+            current, *previous = sorted(history, reverse=True)[:3]
+            release, value = history[current]
+            changes = [
+                (value - history[p][1]) / history[p][1] if history[p][1] else np.nan
+                for p in previous
+            ]
+            rows.append((code, effective, release, *(changes + [np.nan] * (2 - len(changes)))))
+    return pd.DataFrame(rows, columns=["ts_code", "first_day", "ann_date", *HOLDER_COLS])

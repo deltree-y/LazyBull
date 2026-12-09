@@ -5,6 +5,8 @@
 """
 
 import bisect
+
+import numpy as np
 from typing import Dict, List, Optional
 
 import pandas as pd
@@ -157,3 +159,80 @@ def build_latest_announcement_lookup_by_date(
         + (f"，附带 {freshness_col} 新鲜度列" if freshness_col is not None else "")
     )
     return result
+
+
+def date_only_availability(frame: pd.DataFrame, calendar: tuple[str, ...]) -> pd.DataFrame:
+    """仅有公告日期时，下一开市日收盘首次可见。"""
+    clock = pd.DatetimeIndex(pd.to_datetime(calendar, format="%Y%m%d"))
+    rows = with_availability(frame, "ann_date", clock)
+    first_day = rows["_first"].map(dict(zip(clock, calendar, strict=True)))
+    return rows.drop(columns=["_release", "_first"]).assign(first_day=first_day)
+
+
+def asof_rows(events: pd.DataFrame, day: str, codes: pd.Index, fields: list[str]) -> pd.DataFrame:
+    rows = events.loc[events.first_day.le(day)].drop_duplicates("ts_code", keep="last")
+    rows = rows.set_index("ts_code").reindex(codes)
+    rows[fields[-1]] = (pd.Timestamp(day) - pd.to_datetime(rows.ann_date, format="%Y%m%d")).dt.days
+    return rows[fields]
+
+
+def with_availability(
+    raw: pd.DataFrame,
+    announced: str,
+    calendar: pd.DatetimeIndex,
+    timestamp: str | None = None,
+) -> pd.DataFrame:
+    """日期型记录下一交易日生效，可信时刻按上海收盘判定。"""
+    frame = raw.copy()
+    release = pd.to_datetime(frame[announced], format="%Y%m%d", errors="coerce")
+    first = calendar.searchsorted(release, side="right")
+    if timestamp is not None:
+        local = pd.to_datetime(frame[timestamp], errors="coerce")
+        if local.dt.tz is not None:
+            local = local.dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
+        proven = local.notna() & local.dt.normalize().eq(release)
+        day = local.dt.normalize()
+        within_close = local.le(day + pd.Timedelta(hours=15))
+        explicit = calendar.searchsorted(day, side="left")
+        later = calendar.searchsorted(day, side="right")
+        first = np.where(proven, np.where(within_close, explicit, later), first)
+    valid = release.notna() & (first < len(calendar))
+    frame = frame.loc[valid].assign(_release=release[valid])
+    frame["_first"] = calendar.take(first[valid])
+    return frame
+
+
+def choose_revisions(raw: pd.DataFrame, value_fields: list[str], date: str) -> pd.DataFrame:
+    """同批有明确更新标记时择其优先，冲突字段隔离并保留同版可核通用值。"""
+    keys = ["ts_code", "end_date", date]
+    frame = raw.dropna(subset=keys).copy()
+    frame["_updated"] = frame["update_flag"].astype(str).eq("1").astype("int8")
+    best = frame.groupby(keys, sort=False)["_updated"].transform("max")
+    frame = frame.loc[frame["_updated"].eq(best)].copy()
+    dup = frame.loc[frame.duplicated(keys, keep=False)]
+    conflicts = dup.groupby(keys, sort=False)[value_fields].transform("nunique", dropna=False).gt(1)
+    frame.loc[dup.index, value_fields] = dup[value_fields].mask(conflicts)
+    frame["_ambiguity"] = False
+    frame.loc[dup.index, "_ambiguity"] = conflicts.any(axis=1)
+    return frame.drop_duplicates(keys, keep="last").drop(columns="_updated")
+
+
+class EventState:
+    """逐日读取已公开的报告期和修订版本。"""
+
+    def __init__(
+        self, frame: pd.DataFrame, priority_period: bool = True, effective: str = "_first"
+    ):
+        order = [effective, "_release", "end_date"]
+        table = frame.sort_values(order, kind="stable")
+        if priority_period:
+            periods = pd.to_numeric(table["end_date"], errors="raise")
+            latest = periods.groupby(table["ts_code"], sort=False).cummax()
+            table = table.loc[periods.eq(latest)]
+        self.by_day = table.reset_index(drop=True)
+        self.first = pd.DatetimeIndex(self.by_day[effective])
+
+    def at(self, day: pd.Timestamp, codes: pd.Index) -> pd.DataFrame:
+        last = self.first.searchsorted(day, side="right")
+        rows = self.by_day.iloc[:last].drop_duplicates("ts_code", keep="last")
+        return rows.set_index("ts_code").reindex(codes)

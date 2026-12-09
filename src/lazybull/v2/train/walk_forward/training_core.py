@@ -45,7 +45,7 @@ from src.lazybull.v2.train.core import (
     train_xgboost_model,
     transform_labels_cs_zscore,
 )
-from src.lazybull.v2.train.data_adapter import TrainingFrame
+from src.lazybull.v2.train.data_adapter import PreparedWindow, TrainingFrame
 
 from .training_reporting import _safe_float
 
@@ -329,26 +329,15 @@ def _build_sample_weights(
     return rank_sample_weight
 
 
-def _train_model_on_window(
+def _prepare_window(
     frame: TrainingFrame,
     params: TrainFoldParams,
     main_board_codes: set,
     runtime_derivers: Optional[RuntimeDerivers] = None,
-    random_state_override: Optional[int] = None,
     feature_columns_override: Optional[List[str]] = None,
     explicit_train_end: Optional[str] = None,
     explicit_val_start: Optional[str] = None,
-) -> Dict:
-    """在指定训练窗口上训练单个模型（v2：训练帧由调用方经适配层 + 帧缓存供给）。
-
-    Args:
-        frame: 外层训练窗 ``TrainingFrame``（df 平铺镜像 cs_train 形态；
-            四族数据查询表由 ``frame.runtime_lookups`` 携带，cs_train 验证源模式）；
-        feature_columns_override: 若提供，训练入口特征质量门禁后强制将特征列
-            对齐到该列表（多窗口集成统一子模型特征 schema）；
-        explicit_train_end / explicit_val_start: 显式日期缝（F10 D1；None =
-            旧比例路径，``val_ratio`` 生效）；两者必须同给（prepare 内校验）。
-    """
+) -> tuple:
     df_train = _filter_to_main_board(frame.df, main_board_codes, "训练窗口")
     train_days_count = frame.trade_days
     total_train_samples = len(df_train)
@@ -411,6 +400,43 @@ def _train_model_on_window(
     del df_train
     gc.collect()
 
+    return (
+        X_train, y_train, X_val, y_val, feature_columns, df_train_split, df_val_split,
+        data_stats, df_val_split_original, train_days_count, total_train_samples, actual_label_column,
+    )
+
+
+def _train_model_on_window(
+    frame: TrainingFrame,
+    params: TrainFoldParams,
+    main_board_codes: set,
+    runtime_derivers: Optional[RuntimeDerivers] = None,
+    random_state_override: Optional[int] = None,
+    feature_columns_override: Optional[List[str]] = None,
+    explicit_train_end: Optional[str] = None,
+    explicit_val_start: Optional[str] = None,
+) -> Dict:
+    """在指定训练窗口上训练单个模型（v2：训练帧由调用方经适配层 + 帧缓存供给）。
+
+    Args:
+        frame: 外层训练窗 ``TrainingFrame``（df 平铺镜像 cs_train 形态；
+            四族数据查询表由 ``frame.runtime_lookups`` 携带，cs_train 验证源模式）；
+        feature_columns_override: 若提供，训练入口特征质量门禁后强制将特征列
+            对齐到该列表（多窗口集成统一子模型特征 schema）；
+        explicit_train_end / explicit_val_start: 显式日期缝（F10 D1；None =
+            旧比例路径，``val_ratio`` 生效）；两者必须同给（prepare 内校验）。
+    """
+    if isinstance(frame, PreparedWindow):
+        prepared = frame.matrices
+    else:
+        prepared = _prepare_window(
+            frame, params, main_board_codes, runtime_derivers, feature_columns_override,
+            explicit_train_end, explicit_val_start,
+        )
+    (
+        X_train, y_train, X_val, y_val, feature_columns, df_train_split, df_val_split,
+        data_stats, df_val_split_original, train_days_count, total_train_samples, actual_label_column,
+    ) = prepared
     rank_sample_weight = _build_sample_weights(df_train_split, actual_label_column, params)
 
     skip_label_winsorize = params.task == "regression" and params.label_transform == "cs_zscore"

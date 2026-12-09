@@ -31,6 +31,7 @@ from src.lazybull.v2.sleeves.spec import (
     SPLIT_SPEC_KEYS,
     SleeveSpec,
 )
+from src.lazybull.v2.common.model_schema import VALUE_FEATURE_CANDIDATES
 from src.lazybull.v2.sleeves.value import VALUE_SLEEVE_SPEC
 from src.lazybull.v2.sleeves.value.feature_columns import VALUE_FEATURE_COLUMNS
 
@@ -49,20 +50,22 @@ class TestSpecLoading:
         assert spec is VALUE_SLEEVE_SPEC
         assert registry_get("value") is VALUE_SLEEVE_SPEC
         assert spec.sleeve_id == "value"
-        assert spec.spec_version == 1
+        assert spec.spec_version == 2
+        assert registry_get("value", version="1").spec_version == 1
+        assert registry_get("value", version="A2.0") is spec
 
     def test_build_model_config_fields(self):
         config = VALUE_SLEEVE_SPEC.build_model_config()
         assert config.model_family == "stock_selection"
         assert config.label_name == "neu_y_ret_20"
-        assert config.feature_columns == VALUE_FEATURE_COLUMNS
+        assert config.feature_columns == VALUE_FEATURE_CANDIDATES
         assert config.train_window_months == 72
         assert config.val_window_months is None  # 比例模式置 None（F10）
         assert config.ensemble_seeds == (42, 61, 82)
         assert config.domain == "main"
         # 三 spec 版本键（F10/F02 版本化纪律）
-        assert config.label_spec["version"] == 1
-        assert config.feature_recipe["version"] == 1
+        assert config.label_spec["version"] == 2
+        assert config.feature_recipe["version"] == 2
         assert config.split_spec["version"] == 1
         # 映射同值（经双重冻结，内容逐项一致）
         assert dict(config.hyperparams) == dict(VALUE_SLEEVE_SPEC.hyperparams)
@@ -186,7 +189,7 @@ class TestFeatureColumnsDeclaration:
         assert digest == "5827da6dd899b693eb62c384c40f92114ab8d783f34fed8eecf20c598e8807fd"
 
     def test_spec_carries_declaration(self):
-        assert VALUE_SLEEVE_SPEC.feature_columns == VALUE_FEATURE_COLUMNS
+        assert get_sleeve_spec("value", version="1").feature_columns == VALUE_FEATURE_COLUMNS
 
 
 # ---------------------------------------------------------------------------

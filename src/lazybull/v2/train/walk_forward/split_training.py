@@ -203,6 +203,9 @@ def evaluate_test_window(
     v2 改动:测试窗帧由调用方经适配层供给(``frame``);四族/可用性 DI 化;
     downside_penalty 段删除(退役家族——启用拒绝归编排器 reject_retired_switches)。
     """
+    if getattr(frame, "source_mode", None) == "value" and frame.trade_days == 0:
+        logger.info(f"折外期 {split.test_start}~{split.test_end} 尚无成熟标签，仍执行原生账户回测")
+        return {"topk_detail_df": pd.DataFrame(), "test_daily_metrics": {}, "test_samples": 0}
     df_test = _load_eval_frame(frame, main_board_codes)
     df_test_eval, evaluation_label_column = _apply_eval_filters(df_test, params)
     df_test_eval = _apply_eval_freshness(df_test_eval, params)

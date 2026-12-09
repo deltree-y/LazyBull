@@ -7,6 +7,9 @@
 
 from typing import List, Optional
 
+from ..factors.fundamental import FINANCE_FIELDS, RAW_FIELDS, REPORT_AGES
+from ..factors.hierarchical_industry_neutralization import hierarchical_zscore
+
 import numpy as np
 import pandas as pd
 from loguru import logger
@@ -304,3 +307,32 @@ def _hierarchical_zscore(
     except Exception as e:
         logger.error(f"分层行业内 Z-Score 失败：{e}")
     return result
+
+
+def finance_mother(
+    raw: pd.DataFrame,
+    quote: pd.DataFrame,
+    size: pd.Series,
+    industry: pd.DataFrame,
+) -> pd.DataFrame:
+    pd.testing.assert_index_equal(raw.index, quote.index)
+    pd.testing.assert_index_equal(industry.index, quote.index)
+    size = size.reindex(raw.index)
+    return raw[RAW_FIELDS].assign(
+        tradable=quote["tradable"],
+        log_total_mv=np.log1p(size.where(size.ge(0))),
+        sw_industry_code=industry["sw_industry_code"],
+        sw_l1_code=industry["sw_l1_code"],
+    )
+
+
+def project_finance(
+    raw: pd.DataFrame,
+    quote: pd.DataFrame,
+    size: pd.Series,
+    industry: pd.DataFrame,
+) -> pd.DataFrame:
+    mother = finance_mother(raw, quote, size, industry)
+    normalized = hierarchical_zscore(mother, RAW_FIELDS, "sw_industry_code", "sw_l1_code", "__missing_l1__")
+    represented = apply_size_neutralization(normalized)
+    return pd.concat([represented.reindex(columns=FINANCE_FIELDS), raw[REPORT_AGES]], axis=1)

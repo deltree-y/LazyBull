@@ -730,7 +730,7 @@ class TestAssemblySleeveWiring:
         """信号工厂：spec 信号参数 + 域市值边界逐项（MLSignal 构造即断言，不加载模型）。"""
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        spec = get_sleeve_spec("value")
+        spec = get_sleeve_spec("value", version="1")
         factory = build_signal_factory(spec, tmp_path / "models")
         signal = factory(20)
         assert signal.top_n == 20
@@ -749,7 +749,7 @@ class TestHoldingPeriodAssert:
     def test_real_spec_passes(self):
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        assert assert_holding_period_matches_label(get_sleeve_spec("value")) == 20
+        assert assert_holding_period_matches_label(get_sleeve_spec("value", version="1")) == 20
 
     def test_mismatch_rejected(self):
         stub = SimpleNamespace(label_name="neu_y_ret_20", holding_period_days=10)
@@ -766,7 +766,7 @@ class TestFeatureDeclarationGate:
     def test_real_spec_passes(self):
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        evidence = assert_feature_declaration_gate(get_sleeve_spec("value"))
+        evidence = assert_feature_declaration_gate(get_sleeve_spec("value", version="1"))
         assert evidence["declared_column_count"] == 375
         assert evidence["order_fingerprint"] == VALUE_DECLARATION_ORDER_FINGERPRINT
 
@@ -774,7 +774,7 @@ class TestFeatureDeclarationGate:
         """集合不等（缺一列）⇒ 拒绝；按关闭族清单子集比对的退化形态同样拒绝。"""
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        spec = get_sleeve_spec("value")
+        spec = get_sleeve_spec("value", version="1")
         stub = SimpleNamespace(feature_columns=tuple(spec.feature_columns[:-1]))
         with pytest.raises(ValueError, match="承接③启动门拒绝"):
             assert_feature_declaration_gate(stub)
@@ -783,7 +783,7 @@ class TestFeatureDeclarationGate:
         """集合相等但内部换位 ⇒ 序指纹不符拒绝。"""
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        spec = get_sleeve_spec("value")
+        spec = get_sleeve_spec("value", version="1")
         columns = list(spec.feature_columns)
         columns[0], columns[1] = columns[1], columns[0]
         stub = SimpleNamespace(feature_columns=tuple(columns))
@@ -934,7 +934,7 @@ class TestConfigDigestAndMeta:
         """BacktestHostParams 显式生产口径逐项（默认值 ≠ 生产，§19.0-4 清单）。"""
         from src.lazybull.v2.sleeves._registry import get_sleeve_spec
 
-        spec = get_sleeve_spec("value")
+        spec = get_sleeve_spec("value", version="1")
         bt = build_backtest_host_params(spec)
         assert bt.bt_top_n == 20 and bt.stagger_tranches == 2
         assert bt.position_sizing == "half_kelly"

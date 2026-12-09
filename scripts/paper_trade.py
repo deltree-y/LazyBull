@@ -30,7 +30,7 @@ import warnings
 import pandas as pd
 from loguru import logger
 
-from src.lazybull.common.config import get_config
+from src.lazybull.common.config import get_config, get_data_root
 from src.lazybull.common.logger import setup_logger
 from src.lazybull.common.print_table import format_row
 from src.lazybull.common.trading_config import TradingConfig, add_trading_args
@@ -175,7 +175,9 @@ def run_main(args):
         result = run_v2_day(args.trade_date, model_version=args.model_version)
         for line in result.push_text.splitlines():
             logger.info(line)
-        logger.info(format_v2_positions(result.corrected_date, store=PaperStateStore()))
+        logger.info(format_v2_positions(
+            result.corrected_date, store=PaperStateStore(), data_root=Path(get_data_root())
+        ))
         return
     _guard_legacy(args)
     try:
@@ -239,7 +241,9 @@ def view_positions(args):
     logger.info("=" * 80)
     logger.info("查看纸面交易持仓")
     if _is_v2(args):
-        logger.info(format_v2_positions(args.trade_date, store=PaperStateStore()))
+        logger.info(format_v2_positions(
+            args.trade_date, store=PaperStateStore(), data_root=Path(get_data_root())
+        ))
         return
     print_positions(args.trade_date)
 
@@ -918,6 +922,8 @@ def main():
 
     # config 子命令 — 使用公共参数注册函数
     config_parser = subparsers.add_parser("config", help="设置全局配置（持久化）")
+    publish_parser = subparsers.add_parser("publish-model", help="将 WF 最终模型发布给独立的百万元纸面账户")
+    publish_parser.add_argument("--registry", required=True, type=Path, help="WF 收口的 deploy/registry 目录")
     add_trading_args(config_parser, include_price=True, include_exposure=True)
     config_parser.add_argument("--engine", choices=("legacy", "v2"), help="纸面执行引擎")
     config_parser.add_argument("--switch-evidence", help="T5 收口证据目录（真实切换必填）")
@@ -1009,19 +1015,23 @@ def main():
     # 初始化日志
     setup_logger(log_level="INFO")
     get_config()  # 确保配置已加载
+    if args.command == "publish-model":
+        from src.lazybull.v2.hosts.paper.entrypoints import publish_value_model
+        from src.lazybull.v2.hosts.paper.config_adapter import load_paper_config
+
+        target, config = publish_value_model(args.registry, Path(get_data_root()))
+        active = load_paper_config(config.parent)["a20_model_asof"]
+        print(f"已发布模型 {target}，账户 {config.parent}，当前选择的模型截止日 {active}")
+        return
     args.engine_mode = _resolve_cli_engine(args)
 
     # 执行命令
-    if args.command == "config":
-        run_config(args)
-    elif args.command == "model-info":
-        run_model_info(args)
-    elif args.command == "run":
-        run_main(args)
-    elif args.command == "positions":
-        view_positions(args)
-    elif args.command == "real":
-        run_real(args)
+    handlers = {
+        "config": run_config, "model-info": run_model_info, "run": run_main,
+        "positions": view_positions, "real": run_real,
+    }
+    if args.command in handlers:
+        handlers[args.command](args)
     elif args.command == "adjust":
         if args.adjust_command is None:
             adjust_parser.print_help()

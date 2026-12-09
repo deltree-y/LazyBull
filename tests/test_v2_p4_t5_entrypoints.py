@@ -7,6 +7,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -19,6 +20,23 @@ from src.lazybull.paper import PaperStorage  # noqa: E402
 from src.lazybull.v2.core.accounting.engine_state import dumps_blob  # noqa: E402
 from src.lazybull.v2.hosts.paper import entrypoints  # noqa: E402
 from src.lazybull.v2.hosts.paper.state_store import PaperStateStore  # noqa: E402
+
+
+def test_bot_startup_shows_selected_paper_account(tmp_path, monkeypatch, capsys):
+    from scripts import bot_service
+
+    root = tmp_path / "paper_a20"
+    started = []
+    client = SimpleNamespace(
+        register_callback_handler=lambda *_: None, start_forever=lambda: started.append(True)
+    )
+    monkeypatch.setenv("LAZYBULL_PAPER_ROOT", str(root))
+    monkeypatch.setattr(bot_service, "APP_KEY", "fixture")
+    monkeypatch.setattr(bot_service, "APP_SECRET", "fixture")
+    monkeypatch.setattr(bot_service, "DingTalkStreamClient", lambda _: client)
+    monkeypatch.setattr(bot_service, "_notify_startup", lambda: None)
+    bot_service.main()
+    assert started and str(root) in capsys.readouterr().out
 
 
 def _config(root: Path) -> None:
@@ -90,6 +108,21 @@ def test_format_v2_positions_uses_clean_close(tmp_path: Path) -> None:
     text = entrypoints.format_v2_positions("20261030", store=store)
     assert "总资产: 1,200.00" in text
     assert "现价11.00" in text
+
+
+def test_a20_positions_uses_published_marks_even_when_suspended(tmp_path: Path) -> None:
+    store = PaperStateStore(root_path=str(tmp_path / "paper"))
+    day = "20261029"
+    (store.root_path / "config.yaml").write_text("extra:\n  value_sleeve_version: A2.0\n")
+    store._atomic_write_json(store.state_path / "account.json", {
+        "cash": 500.0, "last_update": day,
+        "positions": {"000001.SZ": {"shares": 100, "buy_price": 10.0, "buy_cost": 5.0,
+                                    "buy_date": "20261001"}}})
+    store._atomic_write_json(store.runs_path / f"t1_{day}.json", {
+        "engine": "v2", "run_kind": "t1", "value_sleeve_version": "A2.0", "trade_date": day,
+        "a20_model_asof": "20251231", "nav": 1800.0, "mark_prices": {"000001.SZ": 13.0}})
+    text = entrypoints.format_v2_positions(day, store=store)
+    assert "总资产: 1,800.00" in text and "现价13.00" in text
 
 
 def test_legacy_guard_allows_pre_v2_state(tmp_path: Path) -> None:
