@@ -45,6 +45,17 @@ from scripts.respi.lcd35.system_io import (
 )
 
 
+def _needs_snapshot_retry() -> bool:
+    """每轮常规刷新未取得快照时只补试一次，持续故障仍按常规间隔轮询。"""
+    if _get_cached_holdings_snapshot() is not None:
+        return False
+    _emit_diag(
+        f"实时抓取未命中有效快照，将于{REALTIME_RETRY_WAIT_SECONDS:.0f}s后"
+        "按时段策略快速重试一次"
+    )
+    return True
+
+
 def _data_worker(state: DisplayState, stop_event: threading.Event) -> None:
     """按分频策略获取实时行情和图表数据，更新共享状态。
 
@@ -74,15 +85,16 @@ def _data_worker(state: DisplayState, stop_event: threading.Event) -> None:
         last_realtime_session_key = _get_realtime_session_key(startup_dt)
         last_cycle_refresh_at: Optional[datetime] = startup_dt
         last_cycle_target_date = _get_target_cycle_data_date(startup_dt, allow_load=True)
-        next_wait_override: Optional[float] = None
+        retry_pending = _needs_snapshot_retry()
 
         while not stop_event.is_set():
             with state.lock:
                 current_cycle_chart = state.chart_data
                 current_intraday_chart = state.intraday_chart_data
-            if next_wait_override is not None:
-                wait_seconds = float(next_wait_override)
-                next_wait_override = None
+            is_retry = retry_pending
+            retry_pending = False
+            if is_retry:
+                wait_seconds = REALTIME_RETRY_WAIT_SECONDS
             else:
                 wait_seconds = _get_data_worker_wait_seconds(
                     cycle_chart_data=current_cycle_chart,
@@ -103,7 +115,8 @@ def _data_worker(state: DisplayState, stop_event: threading.Event) -> None:
             )
             refresh_realtime, realtime_session_key = _is_realtime_refresh_due(
                 bool(refresh_policy['refresh_realtime']),
-                last_realtime_refresh_at,
+                # 补试仅跳过实时刷新间隔，仍受亮屏、交易时段等策略约束。
+                None if is_retry else last_realtime_refresh_at,
                 last_realtime_session_key,
                 current_dt,
             )
@@ -131,13 +144,7 @@ def _data_worker(state: DisplayState, stop_event: threading.Event) -> None:
                 if refresh_realtime:
                     last_realtime_refresh_at = current_dt
                     last_realtime_session_key = realtime_session_key
-                    cached_snapshot = _get_cached_holdings_snapshot()
-                    if not isinstance(cached_snapshot, dict):
-                        next_wait_override = float(REALTIME_RETRY_WAIT_SECONDS)
-                        _emit_diag(
-                            "实时抓取未命中有效快照，"
-                            f"将于{REALTIME_RETRY_WAIT_SECONDS:.0f}s后快速重试"
-                        )
+                    retry_pending = not is_retry and _needs_snapshot_retry()
                 if refresh_cycle:
                     last_cycle_refresh_at = current_dt
                     last_cycle_target_date = cycle_target_date

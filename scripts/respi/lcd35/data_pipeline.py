@@ -1,4 +1,4 @@
-from scripts.respi.lcd35._context import Optional, datetime, timedelta, np, pd
+from scripts.respi.lcd35._context import Optional, Path, datetime, timedelta, np, pd
 from scripts.respi.lcd35.core import *  # noqa: F401,F403
 from scripts.respi.lcd35.charting import *  # noqa: F401,F403
 from scripts.respi.lcd35.etf_and_smb_support import (
@@ -6,6 +6,7 @@ from scripts.respi.lcd35.etf_and_smb_support import (
     diagnose_missing_remote_config_or_account,
     fetch_akshare_etf_quotes,
     fetch_akshare_stock_quotes,
+    get_last_holdings_diag_hint,
     is_etf_code,
     load_lcd_etf_name_map,
     load_lcd_ranking_name_map,
@@ -816,6 +817,24 @@ def _should_keep_morning_close_completion_active(
     return not _is_morning_intraday_chart_complete(intraday_chart_data, current_dt)
 
 
+def _report_panel_error(stage: str, exc: Exception) -> None:
+    """记录出错位置和缺失模块，避免把网络异常中的凭证写入日志或屏幕。"""
+    detail = type(exc).__name__
+    hint = f"{stage}失败，请查日志"
+    if isinstance(exc, ModuleNotFoundError) and exc.name:
+        detail += f": 缺少模块 {exc.name}"
+        hint = f"缺少模块 {exc.name}"
+    trace = exc.__traceback__
+    if trace is not None:
+        while trace.tb_next is not None:
+            trace = trace.tb_next
+        code = trace.tb_frame.f_code
+        detail += f" ({Path(code.co_filename).name}:{trace.tb_lineno} {code.co_name})"
+    if not get_last_holdings_diag_hint():
+        set_last_holdings_diag_hint(hint)
+    _emit_diag(f"{stage}阶段异常: {detail}，保留上次有效值")
+
+
 def _refresh_display_state(
     state: "DisplayState",
     refresh_realtime: bool = False,
@@ -842,6 +861,7 @@ def _refresh_display_state(
             try:
                 with state.lock:
                     state.update_step = "抓快照"
+                set_last_holdings_diag_hint("")
                 holdings_snapshot = _call_with_timeout(
                     _fetch_realtime_holdings_snapshot,
                     REALTIME_SNAPSHOT_TIMEOUT_SECONDS,
@@ -886,8 +906,8 @@ def _refresh_display_state(
                         )
                     else:
                         _emit_diag("抓快照结果为空（超时或异常），本轮实时面板将沿用旧值")
-            except Exception:
-                _emit_diag("抓快照阶段异常，已跳过本轮实时面板刷新")
+            except Exception as exc:
+                _report_panel_error("抓快照", exc)
                 holdings_snapshot = None
 
             update_lcd_status_hint(state)
@@ -910,8 +930,9 @@ def _refresh_display_state(
                         q_df = holdings_snapshot.get('quotes')
                         q_rows = int(len(q_df)) if q_df is not None else 0
                     _emit_diag(f"摘要为空: snapshot_quote_rows={q_rows}")
-            except Exception:
-                _emit_diag("算摘要阶段异常，摘要保持上次有效值")
+            except Exception as exc:
+                _report_panel_error("算摘要", exc)
+                update_lcd_status_hint(state)
 
             try:
                 with state.lock:

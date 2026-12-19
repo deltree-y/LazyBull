@@ -11,7 +11,6 @@ from sklearn.metrics import r2_score
 from sklearn.metrics import recall_score
 from sklearn.metrics import roc_auc_score
 from typing import Optional
-import lightgbm as lgb
 import numpy as np
 import pandas as pd
 

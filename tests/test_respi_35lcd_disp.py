@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta
@@ -15,6 +16,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.fixture(autouse=True)
 def isolated_lcd_runtime(monkeypatch, tmp_path):
+    _isolate_lcd(monkeypatch, tmp_path)
+
+
+def _isolate_lcd(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from src.lazybull.common import config
 
     settings = SimpleNamespace(
@@ -26,6 +31,7 @@ def isolated_lcd_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(config, 'get_paper_root', lambda: str(tmp_path / 'paper'))
     monkeypatch.setattr(config, 'get_paper_remote', lambda: '')
     monkeypatch.setattr(config, 'get_respi_local_dir', lambda: str(tmp_path))
+    monkeypatch.setattr("dotenv.load_dotenv", lambda **kwargs: False)
     monkeypatch.setitem(sys.modules, 'efinance', SimpleNamespace(
         stock=SimpleNamespace(get_latest_quote=lambda codes: None)
     ))
@@ -47,6 +53,125 @@ def _load_module():
     spec.loader.exec_module(module)
     module._refresh_realtime_index_pcts_async = lambda: None
     return module
+
+
+def test_lcd_cold_start_without_lightgbm(tmp_path: Path) -> None:
+    """独立进程排除其他测试预先导入训练库而掩盖的启动故障。"""
+    subprocess.run(
+        [
+            sys.executable, "-B", "-X", "utf8", "-c",
+            "import sys\n"
+            "sys.modules['lightgbm'] = None\n"
+            "from tests.test_respi_35lcd_disp import _check_cold_start\n"
+            "_check_cold_start(sys.argv[1])",
+            str(tmp_path),
+        ],
+        cwd=PROJECT_ROOT,
+        check=True,
+        timeout=60,
+    )
+
+
+def _check_cold_start(directory: str) -> None:
+    patch = pytest.MonkeyPatch()
+    _isolate_lcd(patch, Path(directory))
+    lcd = _load_module()
+    days = ["20261217", "20261218"]
+    code = "000001.SZ"
+    files = {
+        "config.yaml": {
+            "extra": {"value_sleeve_version": "A2.0"},
+            "paper_trade": {"initial_capital": 2000.0},
+        },
+        "state/account.json": {
+            "cash": 1000.0, "last_update": days[-1],
+            "positions": {code: {
+                "ts_code": code, "shares": 100, "buy_price": 10.0,
+                "buy_cost": 1000.0, "buy_date": days[0],
+            }},
+        },
+        "runs/t1_20261218.json": {
+            "engine": "v2", "run_kind": "t1", "value_sleeve_version": "A2.0",
+            "trade_date": days[-1], "nav": 2100.0, "mark_prices": {code: 11.0},
+            "a20_model_asof": "20261031",
+        },
+        "runs/rebalance_state.json": {"last_rebalance_date": days[0], "rebalance_freq": 5},
+        "nav/nav.parquet": pd.DataFrame({"trade_date": days, "total_value": [2000, 2100]}),
+    }
+    lcd._smb_reader = SimpleNamespace(
+        read_yaml=files.__getitem__, read_json=files.__getitem__, read_parquet=files.__getitem__,
+    )
+    indices = pd.DataFrame({"trade_date": days, "close": [3000, 3030]})
+    client = SimpleNamespace(query=lambda *args, **kwargs: indices)
+    patch.setattr("src.lazybull.data.tushare_client.TushareClient", lambda **kwargs: client)
+    lcd._get_target_cycle_data_date = lambda *args, **kwargs: days[-1]
+    lcd._should_prefer_daily_holdings_snapshot = lambda now: True
+    lcd._build_post_close_daily_snapshot = lambda *args: None
+    lcd._get_shenwan_levels_mapping = lambda: {code: ("银行", "银行", "银行")}
+    lcd._get_stock_name_map = lambda: {"000001": "股票甲"}
+    lcd._calc_rebalance_status = lambda: (None, None)
+    lcd._build_intraday_chart = lambda *args: None
+    state = lcd.DisplayState()
+    lcd._refresh_display_state(state, refresh_realtime=True, refresh_cycle=True)
+    assert state.summary["total_assets"] == 2100.0
+    assert state.status_hint == ""
+    assert len(state.stock_rankings) == 1
+    assert state.industry_panel["position_count"] == 1
+    assert state.chart_data["portfolio_pct"] == pytest.approx([0.0, 5.0])
+
+
+def test_snapshot_error_shows_missing_module_and_preserves_old_panels(monkeypatch) -> None:
+    lcd = _load_module()
+    state = lcd.DisplayState()
+    messages = []
+
+    def missing(*args: object) -> None:
+        raise ModuleNotFoundError("不应原样输出", name="missing_lib")
+
+    monkeypatch.setattr(lcd, "_fetch_realtime_holdings_snapshot", missing)
+    monkeypatch.setattr(lcd, "_emit_diag", lambda message, **kwargs: messages.append(message))
+    monkeypatch.setattr(lcd, "_calc_rebalance_status", lambda: (None, None))
+    monkeypatch.setattr(lcd, "_build_intraday_chart", lambda *args: None)
+    lcd._refresh_display_state(state, refresh_realtime=True)
+    assert state.status_hint == "缺少模块 missing_lib"
+    assert any("ModuleNotFoundError" in line and "missing_lib" in line for line in messages)
+    assert all("不应原样输出" not in line for line in messages)
+    state.summary = {"total_assets": 2100}
+    lcd._refresh_display_state(state, refresh_realtime=True)
+    assert state.summary == {"total_assets": 2100}
+    monkeypatch.setattr(lcd, "_fetch_realtime_holdings_snapshot", lambda: {"positions": {}})
+    monkeypatch.setattr(lcd, "_build_realtime_portfolio_summary", missing)
+    lcd._refresh_display_state(state, refresh_realtime=True)
+    assert any("算摘要阶段异常" in line and "missing_lib" in line for line in messages)
+    assert state.summary == {"total_assets": 2100}
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_weekend_snapshot_retry_respects_policy_and_cycle_interval(monkeypatch, allowed) -> None:
+    lcd = _load_module()
+    waits, calls = [], []
+    start = datetime(2026, 12, 19, 10, 14, 2)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls) -> datetime:
+            return start + timedelta(seconds=sum(waits))
+
+    stop = SimpleNamespace(is_set=lambda: len(waits) >= 4, wait=waits.append)
+    monkeypatch.setattr(lcd, "datetime", Clock)
+    monkeypatch.setattr(lcd, "_smb_reader", object() if allowed else None)
+    monkeypatch.setattr(lcd, "_get_target_cycle_data_date", lambda *a, **kw: "20261218")
+    monkeypatch.setattr(lcd, "_get_cached_holdings_snapshot", lambda: None)
+    def record_refresh(state: object, refresh_realtime: bool, refresh_cycle: bool) -> None:
+        calls.append((refresh_realtime, refresh_cycle))
+
+    monkeypatch.setattr(lcd, "_refresh_display_state", record_refresh)
+    lcd._data_worker(lcd.DisplayState(), stop)
+    if allowed:
+        assert waits == [15, 600, 15, 600]
+        assert calls == [(True, True), (True, False), (True, True), (True, False)]
+    else:
+        assert calls == [(True, True), (False, True), (False, True)]
 
 
 def test_lcd_reads_reference_tables_from_account_data_share(monkeypatch):
@@ -1763,6 +1888,7 @@ def test_fetch_realtime_quotes_efinance_retry_waits_at_least_two_seconds(monkeyp
 
 def test_fetch_realtime_holdings_snapshot_builds_annualized_func_from_config(monkeypatch):
     module = _load_module()
+    monkeypatch.setattr(module, "_should_prefer_daily_holdings_snapshot", lambda now: False)
 
     class DummyStorage:
         def __init__(self, root_path=None, verbose=False, smb_reader=None):
