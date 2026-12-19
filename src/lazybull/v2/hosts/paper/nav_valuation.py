@@ -44,11 +44,32 @@ class NavProjectionDayMissing(RuntimeError):
     """nav.parquet 末行业务日在权威快照 ``portfolio_values`` 中不存在（结构性冲突）。"""
 
 
-def published_sleeve_valuation(generation: dict, fields: dict) -> dict:
+def published_sleeve_valuation(
+    generation: dict, fields: dict, defensive_etf_state: Optional[Mapping[str, Any]] = None
+) -> dict:
     """投影原生收盘估值，供正常发布、半提交补写和旧记录的本地读取共用。"""
     sleeve = generation.get("sleeve", {})
     if sleeve.get("value_sleeve_version") != "A2.0":
         return dict(sleeve)
+    if defensive_etf_state is not None:
+        pv = defensive_etf_state["joint_portfolio_values"][-1]
+        positions = {**fields["positions"], **(defensive_etf_state.get("lots") or {})}
+        return {
+            **sleeve,
+            "nav": float(pv["portfolio_value"]),
+            "mark_prices": {
+                code: float(cached_position_price(lot)) for code, lot in positions.items()
+            },
+            "defensive_etf": {
+                "enabled": True,
+                "stock_value": float(pv["stock_value"]),
+                "stock_cash": float(pv["stock_cash"]),
+                "etf_value": float(pv["etf_value"]),
+                "etf_cash": float(pv["etf_cash"]),
+                "etf_market_value": float(pv["etf_market_value"]),
+                "transfer_in_stock": float(pv.get("transfer_in_stock", 0.0)),
+            },
+        }
     return {
         **sleeve,
         "nav": float(fields["portfolio_values"][-1]["portfolio_value"]),

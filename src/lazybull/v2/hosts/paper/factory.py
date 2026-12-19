@@ -54,9 +54,12 @@ from src.lazybull.v2.core.signal.ensemble_signal import EnsembleSignal
 from src.lazybull.v2.core.signal.factory import create_signal
 from src.lazybull.v2.core.signal.ml_signal import MLSignal
 from src.lazybull.v2.hosts.paper.config_adapter import (
+    DEFENSIVE_ETF_SECTION_KEY,
+    DefensiveEtfConfig,
     ENGINE_V2,
     PaperHostError,
     load_paper_config,
+    parse_defensive_etf_config,
     prepare_a20_config,
     resolve_engine,
     resolve_model_version,
@@ -454,12 +457,13 @@ def format_host_model_info(host: PaperHost, *, models_dir: Optional[str] = None)
         resolution = _resolution_from_config(host.trading_config)
     if resolution.get("value_sleeve_version") == "A2.0":
         model = host.signal
-        return (
+        text = (
             f"当前模型 A2.0 / maintenance / full，版本 {model.model_version}\n"
             f"训练截止日 {model.model_asof}，{len(model.feature_columns)} 个输入列\n"
             f"集成种子 42、61、82，前 20 名，半 Kelly，两批调仓\n"
             f"模型 SHA-256 {model.model_sha256}"
         )
+        return _append_defensive_etf_model_info(host, text)
 
     version = resolution.get("model_version")
     if version is None:
@@ -493,7 +497,20 @@ def format_host_model_info(host: PaperHost, *, models_dir: Optional[str] = None)
     text = "\n".join(lines)
     if len(text) > MODEL_INFO_TEXT_MAX_CHARS:
         text = text[: MODEL_INFO_TEXT_MAX_CHARS - 30] + "\n...(内容过长已截断)"
-    return text
+    return _append_defensive_etf_model_info(host, text)
+
+
+def _append_defensive_etf_model_info(host: PaperHost, text: str) -> str:
+    etf_cfg = getattr(host, "defensive_etf_config", None)
+    if not getattr(etf_cfg, "enabled", False):
+        return text
+    parts = " + ".join(f"{weight * 100:g}% {code}" for code, weight in etf_cfg.targets)
+    months = "/".join(str(month) for month in etf_cfg.rebalance_months)
+    rebalance = f"{months}月自然现金流再平衡" if months else "纯漂移不调仓"
+    return (
+        f"{text}\n防御双桶: {etf_cfg.stock_weight * 100:g}% 股票 + {parts}"
+        f"（{rebalance}，死区 {etf_cfg.deadband_ratio * 100:g}%）"
+    )
 
 
 def _prepare_registered_signal(
@@ -517,6 +534,40 @@ def _prepare_registered_signal(
     )
 
 
+def _paper_defensive_etf_config(
+    store: PaperStateStore, config_flat: Optional[Mapping[str, Any]],
+) -> DefensiveEtfConfig:
+    key = DEFENSIVE_ETF_SECTION_KEY
+    source = config_flat if config_flat is not None and key in config_flat else store.load_config()
+    section = (source or {}).get(key)
+    if isinstance(section, Mapping):
+        section = dict(section)
+        aliases = (("etf_weights", "targets"), ("rebalance_deadband", "deadband_ratio"))
+        for alias, canonical in aliases:
+            if alias in section:
+                if canonical in section:
+                    raise PaperHostError(f"defensive_etf.{alias} 与 {canonical} 不能同时配置")
+                section[canonical] = section.pop(alias)
+    return parse_defensive_etf_config({key: section})
+
+
+def _prepare_published_signal(
+    flat: Mapping[str, Any], trading_config: TradingConfig, data_root: Optional[str]
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    asof = flat["a20_model_asof"]
+    registry = Path(get_stock_selection_models_root(data_root)) / "a20" / asof
+    signal = MLSignal.from_published(
+        registry, allow_all_empty_features=trading_config.allow_all_empty_features,
+    )
+    if signal.model_asof != asof:
+        raise PaperHostError(f"A2.0 配置截止日 {asof} 与实际模型 {signal.model_asof} 不符")
+    resolution = {
+        "value_sleeve_version": "A2.0", "model_version": signal.model_version,
+        "a20_model_asof": asof, "a20_model_sha256": signal.model_sha256,
+    }
+    return resolution, dict(signal=signal, feature_columns=signal.feature_columns)
+
+
 def create_paper_host(
     store: Union[PaperStateStore, str, Path, None] = None,
     *,
@@ -538,78 +589,57 @@ def create_paper_host(
     schedule_mode: str = "live",
     replay_calendar: Optional[List[pd.Timestamp]] = None,
 ) -> PaperHost:
-    """装配纸面宿主（配置 → TradingConfig → 模型版本收口 → 信号 → 数据面 → 引擎参数）。
-
-    装配顺序：store 归一 → 配置读取/展平 → engine 键解析（Q9 合法性 fail-fast +
-    结果登记）→ TradingConfig → 模型版本收口（F19，版本回写 config）→ 信号创建
-    （或注入）→ 模型列集/train_params（就绪门基准）→ 旧数据面 → stock_basic →
-    universe（复刻旧 ``_create_universe``）→ 完整交易日历（含未来日）→
-    panel_store → engine_kwargs → PaperHost。
-
-    F21/F7 接缝与挂点见模块 docstring（cost_model 注入、data_loader 透传、
-    ``host.resolved_model_versions`` 展示同源挂点）。
-    """
+    """装配纸面宿主，统一配置、模型、数据面与引擎参数。"""
     resolved_store = _resolve_store(store)
     flat = dict(config_flat) if config_flat is not None else load_paper_config(resolved_store)
+    defensive_etf_cfg = _paper_defensive_etf_config(resolved_store, config_flat)
     engine_mode = resolve_engine(flat)
     if engine_mode != ENGINE_V2:
         logger.warning(
             f"配置 engine={engine_mode}（缺省=legacy）：现役生产链路仍走旧链；"
             "v2 宿主供影子/验收场景（Q9 路由决策归入口层）"
         )
-    if flat.get("value_sleeve_version") == "A2.0":
+    is_a20 = flat.get("value_sleeve_version") == "A2.0"
+    if is_a20:
         flat = prepare_a20_config(flat)
-        # TradingConfig 必须先于信号构造：A2.0 走 `from_published`，它不读配置，
-        # 全空列放行等信号层开关只能显式透传（否则配置项永远停在默认关）。
-        trading_config = to_trading_config(flat)
-        asof = flat["a20_model_asof"]
-        registry = Path(get_stock_selection_models_root(data_root)) / "a20" / asof
-        signal = MLSignal.from_published(
-            registry,
-            allow_all_empty_features=trading_config.allow_all_empty_features,
-        )
-        if signal.model_asof != asof:
-            raise PaperHostError(f"A2.0 配置截止日 {asof} 与实际模型 {signal.model_asof} 不符")
-        model_resolution = {
-            "value_sleeve_version": "A2.0", "model_version": signal.model_version,
-            "a20_model_asof": asof, "a20_model_sha256": signal.model_sha256,
-        }
-        signal_args = dict(signal=signal, feature_columns=signal.feature_columns)
+    trading_config = to_trading_config(flat)
+    if is_a20:
+        model_resolution, signal_args = _prepare_published_signal(flat, trading_config, data_root)
         cost_model = CostModel(0.0001954, 5.0, 0.0005, 0.0005)
     else:
-        trading_config = to_trading_config(flat)
         model_resolution, signal_args = _prepare_registered_signal(
             trading_config, get_stock_selection_models_root(data_root),
             signal, feature_columns, train_params, verbose,
         )
     data_storage, loader = _resolve_data_faces(data_root, data_storage, loader, verbose)
-    if stock_basic is None:
-        stock_basic = _load_stock_basic(loader)
+    stock_basic = _load_stock_basic(loader) if stock_basic is None else stock_basic
     universe = _create_universe(stock_basic, trading_config, verbose)
-    if trading_calendar is None:
-        trading_calendar = _load_full_calendar(loader)
+    calendar = _load_full_calendar(loader) if trading_calendar is None else trading_calendar
     if panel_store is None:
         panel_store = PanelDataStore(data_root or get_data_root())
     engine_kwargs = to_engine_kwargs(flat, trading_config)
+    total_initial_capital = float(trading_config.initial_capital)
+    if defensive_etf_cfg.enabled:
+        engine_kwargs["initial_capital"] = round(
+            total_initial_capital * defensive_etf_cfg.stock_weight, 2
+        )
     host = PaperHost(
-        store=resolved_store,
-        trading_config=trading_config,
+        store=resolved_store, trading_config=trading_config,
         universe=universe,
         cost_model=cost_model if cost_model is not None else CostModel(),
-        stock_basic=stock_basic,
-        data_storage=data_storage,
-        panel_store=panel_store,
-        trading_calendar=trading_calendar,
+        stock_basic=stock_basic, data_storage=data_storage, panel_store=panel_store,
+        trading_calendar=calendar,
         engine_kwargs=engine_kwargs,
         derived_families_provided=derived_families_provided,
         derived_producers=derived_producers,
         **signal_args,
-        engine_mode=engine_mode,
-        verbose=verbose,
+        engine_mode=engine_mode, verbose=verbose,
         data_loader=loader,
         portfolio_merger=portfolio_merger,
         schedule_mode=schedule_mode,
         replay_calendar=replay_calendar,
+        defensive_etf_config=defensive_etf_cfg,
+        total_initial_capital=total_initial_capital,
     )
     host.resolved_model_versions = model_resolution
     logger.info(

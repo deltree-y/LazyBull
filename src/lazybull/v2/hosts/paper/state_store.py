@@ -127,6 +127,10 @@ import yaml
 from loguru import logger
 
 from src.lazybull.common.config import get_paper_root
+from src.lazybull.v2.core.accounting.defensive_etf_book import (
+    authority_pvs_from_blob_dict,
+    joint_account_from_blob_dict,
+)
 from src.lazybull.v2.core.accounting.engine_state import (
     EngineState,
     EngineStateError,
@@ -168,6 +172,7 @@ __all__ = [
     "build_valuation_preview",
     "build_instruction_frame",
     "VALUATION_PREVIEW_FILENAME",
+    "WRITE_LOCK_FILENAME",
     "INSTRUCTION_COLUMNS",
     "TRADES_COLUMNS",
     "NAV_COLUMNS",
@@ -919,7 +924,9 @@ class PaperStateStore(PaperWriteLockMixin):
             return None
         return data
 
-    def _nav_projection_divergence(self, state: EngineState) -> Optional[str]:
+    def _nav_projection_divergence(
+        self, state: EngineState, blob_dict: Optional[Dict[str, Any]] = None
+    ) -> Optional[str]:
         """第三腿不变量：``nav.parquet`` 末行 ↔ 权威**同日**行比对（口径见 nav_valuation）。
 
         nav 读取失败 / 同日行缺失属结构性问题 ⇒ :class:`PaperStateError` fail-fast；数值
@@ -934,7 +941,8 @@ class PaperStateStore(PaperWriteLockMixin):
         if nav is None or nav.empty:
             return None  # 无 nav 投影（尚无成交日）⇒ 无可比行
         try:
-            return nav_projection_divergence(state.portfolio_values, nav.iloc[-1].to_dict())
+            pvs = authority_pvs_from_blob_dict(blob_dict, state)
+            return nav_projection_divergence(pvs, nav.iloc[-1].to_dict())
         except NavProjectionDayMissing as exc:
             raise PaperStateError(str(exc)) from exc
 
@@ -977,13 +985,15 @@ class PaperStateStore(PaperWriteLockMixin):
                 f"account.json 投影 last_update={projection_date} 晚于权威最后处理日 "
                 f"{authority_date}（冲突形态，禁止静默处置）"
             )
-        expected = build_account_projection(state.current_capital, state.positions, projection_date)
+        blob_dict = loads_blob(raw)
+        cash, positions = joint_account_from_blob_dict(blob_dict, state)
+        expected = build_account_projection(cash, positions, projection_date)
         if projection != expected:
             raise PaperStateError(
                 "account.json 投影与权威快照逐字段比对不一致（冲突形态，禁止静默处置）；"
                 "请人工核查后以 repair_projections() 显式修复或回滚"
             )
-        divergence = self._nav_projection_divergence(state)
+        divergence = self._nav_projection_divergence(state, blob_dict)
         if divergence is not None:
             logger.warning(
                 f"nav.parquet 与权威快照同日估值不一致（{divergence}）："
@@ -1026,7 +1036,9 @@ class PaperStateStore(PaperWriteLockMixin):
     def _rewrite_derivable_projections(self, state: EngineState, authority_date: str) -> List[str]:
         """全量重投影（修复范围见模块 docstring；instructions/pending 队列不重建）。"""
         repaired: List[str] = []
-        account = build_account_projection(state.current_capital, state.positions, authority_date)
+        raw = self.load_engine_state_blob()
+        cash, positions = joint_account_from_blob_dict(loads_blob(raw) if raw else None, state)
+        account = build_account_projection(cash, positions, authority_date)
         self._atomic_write_json(self.state_path / ACCOUNT_FILENAME, account)
         repaired.append(f"state/{ACCOUNT_FILENAME}")
         if authority_date:
@@ -1096,10 +1108,12 @@ class PaperStateStore(PaperWriteLockMixin):
         self, state: EngineState, authority_date: str
     ) -> List[Tuple[Path, Any, str, Optional[int]]]:
         """状态投影族期望值清单（路径 / 载荷 / 相对路径标签 / JSON indent）。"""
+        raw = self.load_engine_state_blob()
+        cash, positions = joint_account_from_blob_dict(loads_blob(raw) if raw else None, state)
         items: List[Tuple[Path, Any, str, Optional[int]]] = [
             (
                 self.state_path / ACCOUNT_FILENAME,
-                build_account_projection(state.current_capital, state.positions, authority_date),
+                build_account_projection(cash, positions, authority_date),
                 f"state/{ACCOUNT_FILENAME}",
                 2,
             ),

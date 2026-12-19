@@ -86,19 +86,7 @@ class BacktestRunLoopMixin:
         *,
         trading_dates_full: Optional[List[pd.Timestamp]] = None,
     ) -> pd.DataFrame:
-        """运行回测
-
-        Args:
-            start_date: 开始日期
-            end_date: 结束日期
-            trading_dates: 交易日列表
-            price_data: 价格数据，需包含 ts_code, trade_date, close, close_adj（可选）
-            trading_dates_full: 显式完整执行日历，含未来日期供 T+1 与到期日解析；
-                仅驱动 start_date~end_date，排期仍按窗口首日锚定。缺省保持旧窗口口径。
-
-        Returns:
-            净值曲线DataFrame
-        """
+        """按窗口首日锚定排期并返回净值，完整日历用于 T+1 与到期日解析。"""
         logger.info(f"开始回测: {start_date.date()} 至 {end_date.date()}")
 
         # 筛选回测期间的交易日
@@ -147,7 +135,12 @@ class BacktestRunLoopMixin:
             self._deferred_day_logs = []
 
         # 生成净值曲线
-        nav_df = self._generate_nav_curve()
+        etf_coord = getattr(self, "_defensive_etf_coordinator", None)
+        nav_df = (
+            etf_coord.build_joint_nav_curve()
+            if etf_coord is not None
+            else self._generate_nav_curve()
+        )
 
         total_time = time.time() - start_time
         logger.info(
@@ -164,22 +157,10 @@ class BacktestRunLoopMixin:
         trading_dates_full: List[pd.Timestamp],
         price_data: pd.DataFrame,
     ) -> None:
-        """共同日级阶段入口（P4-T1，D1）：推进一个交易日。
+        """按宿主注入的执行日历推进一日。
 
-        连续 ``run`` = 初始化 + 循环调用本方法；纸面宿主逐日驱动 =
-        ``restore_state → run_step（当日）→ export_state → 落盘``。
-        循环体语句顺序 / 数值操作 / 日志与旧 ``run`` 循环体逐字一致
-        （sink 生命周期改为每日一次，T0.5b 已证输出等价）。
-
-        调用前提（宿主接线义务）：``_trade_date_index``（以注入日历为坐标）、
-        ``_prepare_price_index(price_data)``、``price_data_cache``、
-        ``_signal_dates``、``_run_total_days`` 已就位。
-
-        Args:
-            date: 当日交易日（必须在 ``_trade_date_index`` 内）
-            trading_dates_full: 宿主注入的执行日历，回放可保留窗口外已知交易日供 T+1
-                与到期日解析；历史连续回测缺省仍为驱动窗口，live 为完整交易日历。
-            price_data: 价格数据（含 ts_code, trade_date, close, close_adj 等）
+        调用方须预置 ``_trade_date_index``、价格索引与缓存、``_signal_dates``
+        和 ``_run_total_days``。纸面宿主在调用前恢复权威状态，日终导出并提交。
         """
         idx = self._trade_date_index[date]
         date_to_idx = self._trade_date_index
@@ -201,6 +182,9 @@ class BacktestRunLoopMixin:
         )
         try:
             with logger.contextualize(_defer_emit=True):
+                etf_coord = getattr(self, "_defensive_etf_coordinator", None)
+                if etf_coord is not None:
+                    etf_coord.on_day_start(date, trading_dates_full, date_to_idx)
                 # 处理延迟订单（先处理延迟订单，再处理新信号）
                 if self.enable_pending_order:
                     self._process_pending_orders(date)
@@ -211,14 +195,8 @@ class BacktestRunLoopMixin:
 
                 # 判断是否为信号生成日
                 cycle_day = self._run_signal_day(
-                    idx,
-                    date,
-                    cycle_day,
-                    signal_dates,
-                    trading_dates_full,
-                    price_data,
-                    date_to_idx,
-                    _CYCLE_SEPARATOR,
+                    idx, date, cycle_day, signal_dates, trading_dates_full,
+                    price_data, date_to_idx, _CYCLE_SEPARATOR,
                 )
 
                 # @2026/01/18: 先卖后买的当日执行序列（D8 提取，见 _run_daily_trade_executions）
@@ -226,14 +204,8 @@ class BacktestRunLoopMixin:
 
                 # 空仓提前调仓 / 盈利延续拖尾提前调仓（D8 提取，见 _try_early_rebalance）
                 cycle_day = self._try_early_rebalance(
-                    idx,
-                    date,
-                    cycle_day,
-                    signal_dates,
-                    trading_dates_full,
-                    price_data,
-                    date_to_idx,
-                    _CYCLE_SEPARATOR,
+                    idx, date, cycle_day, signal_dates, trading_dates_full,
+                    price_data, date_to_idx, _CYCLE_SEPARATOR,
                 )
 
                 # 处理仓位补齐（在补齐窗口期内尝试补齐未满仓位）
@@ -247,14 +219,8 @@ class BacktestRunLoopMixin:
 
             # 日终日志汇总 / 净值快照 / 持仓快照（D8 提取，见 _finalize_day）
             self._finalize_day(
-                idx,
-                date,
-                trade_start_idx,
-                self._run_total_days,
-                cycle_day,
-                portfolio_value,
-                trading_dates_full,
-                date_to_idx,
+                idx, date, trade_start_idx, self._run_total_days, cycle_day,
+                portfolio_value, trading_dates_full, date_to_idx,
             )
         finally:
             logger.remove(deferred_sink_id)
@@ -267,6 +233,8 @@ class BacktestRunLoopMixin:
         date_to_idx: Dict[pd.Timestamp, int],
     ) -> None:
         """先卖后买的当日执行序列（D8 提取；语句、顺序与注释逐字保留）。"""
+        etf_coord = getattr(self, "_defensive_etf_coordinator", None)
+        offset = len(self.trades) if etf_coord is not None else 0
         # @2026/01/18: 改为先卖出再买入, 避免当天买入的股票被误判为达到持有期而卖出
         # 执行止损卖出（Tn+1 执行）
         if self.stop_loss_monitor:
@@ -279,6 +247,10 @@ class BacktestRunLoopMixin:
         # - 持有期到期 / 盈利延续到期：写入 pending_condition_sells，Tn+1 执行
         # - 亏损提前换出 / 整体止盈：写入 pending_condition_sells，Tn+1 执行
         self._check_and_sell(date, trading_dates, date_to_idx)
+
+        if etf_coord is not None:
+            day_sells = [trade for trade in self.trades[offset:] if trade.get("action") == "sell"]
+            etf_coord.on_before_stock_buys(self, date, day_sells)
 
         # 执行待执行的买入操作（Tn+1）
         self._execute_pending_buys(date, trading_dates, date_to_idx)
@@ -542,6 +514,12 @@ class BacktestRunLoopMixin:
                 "market_value": portfolio_value - self.current_capital,
             }
         )
+        etf_coord = getattr(self, "_defensive_etf_coordinator", None)
+        if etf_coord is not None:
+            etf_coord.on_day_end(
+                date, stock_cash=float(self.current_capital),
+                stock_portfolio_value=float(portfolio_value),
+            )
         # 政策旁路（terminal_loss P2-1）：逐日持仓快照，仅记录不参与决策
         self._record_holdings_snapshot(
             date=date,

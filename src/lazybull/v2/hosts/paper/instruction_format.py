@@ -2,7 +2,7 @@
 """纸面「下一交易日指令」表格渲染（单一实现，终端与日驱动推送共用）。
 
 纯展示层：只读指令行与 T0 日线，输出等宽文本表格；**不参与任何决策、不写盘**。
-价格仅用于估算展示——``T0收盘`` 取当日 ``clean/daily`` 的 ``close``（缺失回退
+价格仅用于估算展示——``T0收盘`` 取当日 ``clean/daily`` 或 ``raw/fund_daily`` 的 ``close``（缺失回退
 ``pre_close``，与持仓快照同口径）；``T1涨停/跌停`` 以 T0 收盘价乘板块涨跌幅限制
 四舍五入到分得到（**参考价，非交易所权威值**）；合计金额按 T0 收盘价估算，
 T1 实际成交价以引擎记账为准。
@@ -18,10 +18,13 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
 from loguru import logger
+
+from src.lazybull.data.fund_market_sync import load_etf_names
 
 # 涨跌幅限制比例（仅展示用；T0 收盘价 × 该比例 ⇒ T1 涨/跌停参考价）
 LIMIT_RATIO_MAIN = 0.10
@@ -220,22 +223,55 @@ def _loader_stock_names(loader: Any) -> Dict[str, str]:
     """股票名称映射（缺失/异常降级为空映射，不阻断推送）。"""
     if loader is None:
         return {}
+    stock_names = {}
+    etf_names = {}
     try:
-        return loader.build_stock_names_dict()
+        stock_names = loader.build_stock_names_dict()
     except Exception as exc:  # noqa: BLE001 - 展示层降级
         logger.warning(f"指令展示股票名称加载失败: {exc}")
-        return {}
+    root = getattr(getattr(loader, "storage", None), "root_path", None)
+    if root is not None:
+        try:
+            etf_names = load_etf_names(Path(root))
+        except (OSError, ValueError) as exc:
+            logger.warning(f"指令展示 ETF 名称加载失败: {exc}")
+    return {**etf_names, **stock_names}
+
+
+def load_display_fund_daily(root: Path, trade_date: str) -> pd.DataFrame:
+    """按日读取年度场内基金日线分区的展示列。"""
+    day = str(trade_date).replace("-", "")[:8]
+    path = root / "raw" / "fund_daily" / f"{day[:4]}-12-31.parquet"
+    columns = ["ts_code", "close", "pre_close"]
+    if not path.is_file():
+        return pd.DataFrame(columns=columns)
+    return pd.read_parquet(path, columns=columns, filters=[("trade_date", "==", day)])
 
 
 def _loader_daily_frame(loader: Any, t0_date: str) -> Optional[pd.DataFrame]:
     """T0 行情（缺失/异常降级为 None，价格列显示 ``-``）。"""
     if loader is None:
         return None
+    daily = None
     try:
-        return loader.load_clean_daily_by_date(t0_date)
+        daily = loader.load_clean_daily_by_date(t0_date)
     except Exception as exc:  # noqa: BLE001 - 展示层降级
         logger.warning(f"指令展示加载 T0({t0_date}) 行情失败: {exc}")
-        return None
+    root = getattr(getattr(loader, "storage", None), "root_path", None)
+    if root is None:
+        return daily
+    try:
+        funds = load_display_fund_daily(Path(root), t0_date)
+    except (OSError, ValueError) as exc:
+        logger.warning(f"指令展示加载 T0({t0_date}) ETF 行情失败: {exc}")
+        return daily
+    if funds.empty:
+        return daily
+    funds = funds.assign(is_st=0)
+    if daily is None or daily.empty:
+        return funds
+    fund_only = funds.loc[~funds["ts_code"].isin(daily["ts_code"])]
+    return pd.concat([daily, fund_only], ignore_index=True)
 
 
 def _field(item: Any, key: str, default: Any = None) -> Any:

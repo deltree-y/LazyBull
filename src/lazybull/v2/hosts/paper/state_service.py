@@ -7,6 +7,10 @@ import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
+from src.lazybull.v2.core.accounting.defensive_etf_book import (
+    DEFENSIVE_ETF_STATE_KEY,
+    joint_account_from_blob_dict,
+)
 from src.lazybull.v2.core.accounting.engine_state import (
     dumps_blob,
     loads_blob,
@@ -15,6 +19,11 @@ from src.lazybull.v2.core.accounting.engine_state import (
 )
 from src.lazybull.v2.hosts.paper.adjustment_rules import apply_adjustment
 from src.lazybull.v2.hosts.paper.config_adapter import PaperHostError
+from src.lazybull.v2.hosts.paper.defensive_etf_support import (
+    adjust_etf_position,
+    refresh_run_valuation,
+    sync_adjusted_valuation,
+)
 from src.lazybull.v2.hosts.paper.factory import create_paper_host
 from src.lazybull.v2.hosts.paper.state_store import (
     GENERATION_INFO_KEY,
@@ -44,22 +53,47 @@ def _commit_state(
     generation = dict(blob.get(GENERATION_INFO_KEY) or {})
     if not generation.get("trade_date"):
         raise PaperHostError("权威快照缺 paper_generation，拒绝手工调整后失去恢复身份")
+    etf = blob.get(DEFENSIVE_ETF_STATE_KEY)
+    if etf is not None:
+        joint_pv = sync_adjusted_valuation(etf, state)
     new_blob = state_to_blob(state)
     new_blob[GENERATION_INFO_KEY] = generation
+    if etf is not None:
+        new_blob[DEFENSIVE_ETF_STATE_KEY] = etf
+        if etf.get("run_record"):
+            etf["run_record"] = refresh_run_valuation(new_blob, etf["run_record"])
     store._atomic_write_bytes(store.state_path / "engine_state.bin", dumps_blob(new_blob))
     # 人工调整就是经授权的显式修复：先由权威快照重投影，再执行完整代检查/队列重建。
     store.repair_projections()
     if host is None:
         host = create_paper_host(store=store, data_root=data_root)
+    authority_date = store.get_authority_last_date() or ""
+    if etf is not None:
+        _sync_adjusted_day(host, new_blob, joint_pv, authority_date)
     host._ensure_generation_complete(str(generation["trade_date"]))
     # 投影日期必须取权威「最后处理日」，不能用操作日期（trade_date）：
     # reset-t0 传入的是当天（如 20261209），而权威 portfolio_values 可能停在更早的
     # 业务日（如 20261102）；写成更晚日期会让下一次 check_consistency 判定
     # "投影晚于权威（冲突形态）" 并 fail-fast，使日跑永久无法推进。
-    authority_date = store.get_authority_last_date() or ""
-    account = build_account_projection(state.current_capital, state.positions, authority_date)
+    cash, positions = joint_account_from_blob_dict(new_blob, state)
+    account = build_account_projection(cash, positions, authority_date)
     store._atomic_write_json(store.state_path / "account.json", account)
     return account
+
+
+def _sync_adjusted_day(host: Any, blob: Mapping[str, Any], pv: Dict[str, Any], day: str) -> None:
+    etf = blob[DEFENSIVE_ETF_STATE_KEY]
+    existing_nav = host._load_day_nav_row(day)
+    if existing_nav is not None:
+        nav_row = host._build_nav_row(pv, float(etf["total_initial_capital"]), day)
+        if nav_row != existing_nav:
+            host.store.rewrite_day_nav(day, nav_row)
+    for kind in ("t0", "t1"):
+        record = host.store.load_run_record(kind, day)
+        if record is not None:
+            updated = refresh_run_valuation(blob, record)
+            if updated != record:
+                host.store.write_run_record(kind, day, updated)
 
 
 def adjust_v2_account(
@@ -74,7 +108,12 @@ def adjust_v2_account(
     """持整日写锁修改权威状态并重建全部投影；第二写入者 fail-fast。"""
     with store.write_lock():
         blob, state = _load_state(store)
-        apply_adjustment(state, command=command, trade_date=trade_date, values=values)
+        etf = blob.get(DEFENSIVE_ETF_STATE_KEY)
+        code = str(values.get("ts_code", ""))
+        if command != "cash" and code not in state.positions and etf and code in etf["lots"]:
+            adjust_etf_position(etf, command, trade_date, values)
+        else:
+            apply_adjustment(state, command=command, trade_date=trade_date, values=values)
         return _commit_state(
             store, blob, state, trade_date=trade_date, data_root=data_root, host=host
         )
@@ -86,6 +125,8 @@ def reset_v2_t0(
     """清空最近 T0 及延迟队列，不重置账户现金/持仓；随后由权威快照重投影。"""
     with store.write_lock():
         blob, state = _load_state(store)
+        if DEFENSIVE_ETF_STATE_KEY in blob:
+            blob[DEFENSIVE_ETF_STATE_KEY]["pending_instruction_rows"] = {}
         if state.pending_signals:
             latest = max(state.pending_signals)
             del state.pending_signals[latest]

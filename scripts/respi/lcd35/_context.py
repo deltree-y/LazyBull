@@ -59,10 +59,11 @@ if _paper_remote_url:
                 path_prefix=_smb_params["path"].rpartition("/")[0],
                 username=_smb_user, password=_smb_pass,
             )
+        _auth_desc = f"user={_smb_user}" if _smb_user else "guest(未检测到LAZYBULL_SMB_USER)"
         print(
             f"[LCD35] SMB 远端读取器已初始化: "
             f"host={_smb_params['host']}, share={_smb_params['share']}, "
-            f"path={_smb_params['path']}"
+            f"path={_smb_params['path']}, auth={_auth_desc}"
         )
     except Exception as _smb_init_exc:
         print(f"[LCD35] SMB 远端读取器初始化失败: {_smb_init_exc}")
@@ -71,12 +72,16 @@ else:
     print("[LCD35] 未配置 paper_remote，使用本地 paper 数据")
 
 
-def _read_display_reference(relative_path: str, loader_method: str) -> Optional[pd.DataFrame]:
+def _read_display_reference(
+    relative_path: str, loader_method: Optional[str] = None,
+) -> Optional[pd.DataFrame]:
     """读取与账户同一数据根的参考表，兼容仅共享账户而在设备保存参考表的部署。"""
     if _reference_reader is not None:
         frame = _reference_reader.read_parquet(relative_path)
         if frame is not None and not frame.empty:
             return frame
+    if loader_method is None:
+        return None
     from src.lazybull.data import DataLoader, Storage
 
     loader = DataLoader(storage=Storage(root_path=get_data_root()))

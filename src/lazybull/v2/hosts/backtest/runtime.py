@@ -24,18 +24,25 @@ P2b-T3 差异登记：新增迁移期合并模式的构造后装配helper。缺�
 """
 
 import re
-from typing import Callable, Optional
+from pathlib import Path
+from typing import Any, Callable, Optional
 
 import pandas as pd
 
 # 只读过渡依赖（T0 规划 §3.5 / V2R-02）：config 为全局单例，不复制，
 # 只读引用旧模块保持配置状态天然一致；去除节点 = P4 展平/切换评审。
 from src.lazybull.common.config import get_stock_selection_models_root
+from src.lazybull.data.fund_market_sync import load_etf_quotes
 
 # 只读永久沿用（§3.5 登记表）：选股域与 universe 不迁移。
 from src.lazybull.universe import BasicUniverse
 from src.lazybull.v2.common.cost import CostModel
 from src.lazybull.v2.common.trading_config import TradingConfig
+from src.lazybull.v2.core.accounting.defensive_etf_book import (
+    DefensiveEtfCoordinator,
+    attach_defensive_etf_coordinator,
+    defensive_etf_enabled,
+)
 from src.lazybull.v2.core.decision.portfolio_merger import SingleSleevePortfolioMerger
 from src.lazybull.v2.core.execution.ml_signal_feed import BacktestEngineML
 from src.lazybull.v2.core.signal.factory import create_signal
@@ -150,6 +157,8 @@ def create_backtest_engine_from_config(
     enable_pending_order: bool = True,
     cost_model: Optional[CostModel] = None,
     merger_mode: Optional[str] = None,
+    defensive_etf_config: Any = None,
+    etf_quotes: Optional[dict] = None,
 ) -> BacktestEngineML:
     """根据统一 TradingConfig 构造引擎；缺省使用原生单袖，显式 legacy 才绕过。"""
     mode = validate_merger_mode(merger_mode)
@@ -180,10 +189,23 @@ def create_backtest_engine_from_config(
     )
     if industry_reader is not None:
         engine_kwargs["industry_reader"] = industry_reader
+    coordinator = None
+    if defensive_etf_enabled(defensive_etf_config):
+        if etf_quotes is None:
+            etf_quotes = load_etf_quotes(
+                Path(data_storage.root_path), defensive_etf_config.etf_codes()
+            )
+        coordinator = DefensiveEtfCoordinator(
+            defensive_etf_config, float(engine_kwargs["initial_capital"]), etf_quotes
+        )
+        engine_kwargs["initial_capital"] = coordinator.stock_initial_capital
     if mode == SINGLE_SLEEVE_PASSTHROUGH:
-        return NativeMergeBacktestEngineML(
+        engine = NativeMergeBacktestEngineML(
             **engine_kwargs,
             portfolio_merger=SingleSleevePortfolioMerger(),
             sleeve_id=MERGER_SLEEVE_ID,
         )
-    return BacktestEngineML(**engine_kwargs)
+    else:
+        engine = BacktestEngineML(**engine_kwargs)
+    attach_defensive_etf_coordinator(engine, coordinator)
+    return engine

@@ -47,6 +47,7 @@ from src.lazybull.paper import format_model_info as shared_format_model_info
 from src.lazybull.paper import (
     load_position_snapshot,
 )
+from src.lazybull.paper.models import AccountState
 from src.lazybull.v2.hosts.paper.entrypoints import (
     assert_legacy_rollback_allowed,
     assert_production_switch_allowed,
@@ -610,8 +611,10 @@ def _create_realtime_runner() -> Tuple[PaperTradingRunner, Dict]:
 def _run_real_v2() -> None:
     """v2 实时持仓只读展示；账户来自 v2 投影，报价复用 TuShare 实时接口。"""
     from src.lazybull.data.tushare_client import TushareClient
+    from src.lazybull.v2.hosts.paper.config_adapter import load_paper_config
 
-    account = load_v2_account_state(PaperStateStore())
+    store = PaperStateStore(create_layout=False)
+    account = load_v2_account_state(store)
     positions = account.positions
     if not positions:
         logger.info("当前无持仓")
@@ -619,12 +622,10 @@ def _run_real_v2() -> None:
     try:
         rt_df = TushareClient(verbose=False).get_realtime_quote(",".join(positions))
     except Exception as exc:
-        logger.error(f"获取实时行情失败: {exc}")
-        return
-    if rt_df is None or rt_df.empty:
-        logger.error("实时行情数据为空")
-        return
-    config = PaperStorage().load_config() or {}
+        logger.warning(f"获取实时行情失败: {exc}")
+        rt_df = None
+    rt_df = _complete_v2_realtime_quotes(store, account, rt_df)
+    config = load_paper_config() or {}
     summary = build_realtime_portfolio_summary_from_quotes(
         positions=positions,
         cash=account.cash,
@@ -634,6 +635,30 @@ def _run_real_v2() -> None:
     )
     display_time = _extract_latest_quote_time(rt_df) or pd.Timestamp.now().strftime("%H:%M:%S")
     logger.info(f"v2 实时持仓 [{display_time}]: {summary}")
+
+
+def _complete_v2_realtime_quotes(
+    store: PaperStateStore, account: AccountState, rt_df: Optional[pd.DataFrame],
+) -> pd.DataFrame:
+    """补齐实时接口缺行的持仓，依次使用最近发布估值和买入价。"""
+    quoted = set() if rt_df is None else set(rt_df.get("TS_CODE", ()))
+    missing = account.positions.keys() - quoted
+    if not missing and rt_df is not None:
+        return rt_df
+    record = (
+        store.load_run_record("t1", account.last_update)
+        or store.load_run_record("t0", account.last_update)
+        or {}
+    )
+    marks = record.get("mark_prices") or {}
+    fallback = pd.DataFrame([
+        {"TS_CODE": code, "PRICE": marks.get(code) or pos.buy_price}
+        for code, pos in account.positions.items() if code in missing
+    ])
+    logger.warning(f"实时接口缺少 {', '.join(sorted(missing))}，使用发布估值或买入价")
+    if rt_df is None or rt_df.empty:
+        return fallback
+    return pd.concat([rt_df, fallback], ignore_index=True)
 
 
 def run_real(args):

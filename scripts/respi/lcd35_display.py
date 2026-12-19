@@ -12,17 +12,23 @@ import sys as _sys
 import types as _types
 
 
-def _prepend_sys_path(path: Path) -> None:
+def _prepend_sys_path(path: Path, search_path: list[str]) -> None:
     """确保关键路径优先可导入，避免从子目录启动时找不到 src 包。"""
     normalized = str(path.resolve())
-    if normalized not in _sys.path:
-        _sys.path.insert(0, normalized)
+    if normalized not in search_path:
+        search_path.insert(0, normalized)
 
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPTS_DIR = _PROJECT_ROOT / "scripts"
-_prepend_sys_path(_PROJECT_ROOT)
-_prepend_sys_path(_SCRIPTS_DIR)
+_prepend_sys_path(_PROJECT_ROOT, _sys.path)
+_prepend_sys_path(_SCRIPTS_DIR, _sys.path)
+
+from dotenv import load_dotenv as _load_dotenv  # noqa: E402
+
+if (_PROJECT_ROOT / ".env").is_file():
+    _load_dotenv(dotenv_path=_PROJECT_ROOT / ".env", override=False)
+del _load_dotenv
 
 # 合并树莓派 LCD35 运行时配置（SMB 远端路径等）
 # 必须在加载组件前执行，确保 _context.py 能读取到 paper_remote 配置
@@ -37,6 +43,7 @@ _COMPONENT_DIR = Path(__file__).with_name("lcd35")
 _COMPONENT_MODULES = [
     "_context",
     "core",
+    "etf_and_smb_support",
     "industry",
     "charting",
     "system_io",

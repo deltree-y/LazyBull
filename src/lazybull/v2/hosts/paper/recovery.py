@@ -19,11 +19,9 @@ import pandas as pd
 from loguru import logger
 
 from src.lazybull.v2.core.accounting.engine_state import loads_blob, restore_state
+from src.lazybull.v2.hosts.paper import defensive_etf_support as _etf_sup
 from src.lazybull.v2.hosts.paper.config_adapter import PaperHostError
-from src.lazybull.v2.hosts.paper.instruction_projection import (
-    INSTRUCTION_COLUMNS,
-    _new_instruction_row,
-)
+from src.lazybull.v2.hosts.paper.instruction_projection import INSTRUCTION_COLUMNS
 from src.lazybull.v2.hosts.paper.state_store import GENERATION_INFO_KEY
 from src.lazybull.v2.hosts.paper.nav_valuation import published_sleeve_valuation
 
@@ -41,15 +39,24 @@ class PaperHostRecoveryMixin:
         if blob is None:
             raise PaperHostError(f"权威快照缺失却要求补写记录（{corrected}），状态不一致")
         state = loads_blob(blob)
+        etf_state = state.get("defensive_etf_state")
+        committed = (etf_state or {}).get("run_record")
+        if committed and committed["trade_date"] == corrected and committed["run_kind"] == run_kind:
+            self.store.write_run_record(run_kind, corrected, committed)
+            return
         run_record = {
             "trade_date": corrected,
-            **published_sleeve_valuation(state.get(GENERATION_INFO_KEY) or {}, state["fields"]),
+            **published_sleeve_valuation(
+                state.get(GENERATION_INFO_KEY) or {}, state["fields"], etf_state,
+            ),
             "engine": self.engine_mode,
             "run_kind": run_kind,
             "note": "幂等补写：权威快照已含当日（崩溃在幂等记录写入前），未重跑；"
             "当日投影已经完整代核对重建",
             "timestamp": pd.Timestamp.now().isoformat(),
         }
+        if etf_state is not None:
+            run_record["nav"] = float(etf_state["joint_portfolio_values"][-1]["portfolio_value"])
         self.store.write_run_record(run_kind, corrected, run_record)
         logger.warning(f"幂等记录缺失（{run_kind}/{corrected}），已补写记录且未重跑当日")
 
@@ -110,7 +117,10 @@ class PaperHostRecoveryMixin:
         发布标记在分派前一律补齐，因此次日首次重启也不会留下永久半提交形态。
         """
         raw = self.store.load_engine_state_blob()
-        generation = (loads_blob(raw).get(GENERATION_INFO_KEY) or {}) if raw else {}
+        blob = loads_blob(raw) if raw else {}
+        if blob:
+            _etf_sup.validate_saved_etf_mode(self, blob)
+        generation = blob.get(GENERATION_INFO_KEY) or {}
         previous_sleeve = generation.get("sleeve", {}).get("value_sleeve_version")
         configured_sleeve = getattr(self, "resolved_model_versions", {}).get("value_sleeve_version")
         if previous_sleeve != configured_sleeve:
@@ -135,7 +145,8 @@ class PaperHostRecoveryMixin:
             if self._normalize_date_text(record.get("date")) == authority_last
         ]
         expected_trade_rows = [
-            self._project_trade_row(record, validate_cost=False) for record in day_trades
+            *_etf_sup.expected_etf_trade_rows_from_blob(raw, authority_last),
+            *(self._project_trade_row(record, validate_cost=False) for record in day_trades),
         ]
         existing_trade_rows = self._load_day_trade_rows(authority_last)
         expected_identities = sorted(
@@ -153,15 +164,8 @@ class PaperHostRecoveryMixin:
                 f"成交投影非身份字段与当前配置重建值不同（{authority_last}），"
                 "保留已发布完整行，不回溯改写（可能为成本模型配置漂移）"
             )
-        repaired.extend(self._sync_day_nav(state, authority_last, day_trades))
-        # T+1 指令帧（合并语义 = 既有优先；缺失行补齐，既有行原样保留）
-        instructions_date = self._next_trade_date(authority_last)
-        if instructions_date is not None:
-            frame = self._rebuild_day_instructions(state, authority_last)
-            existing = self.store.load_instructions_frame(instructions_date)
-            if frame is not None and self._instruction_frame_differs(existing, frame):
-                if self.store.write_instructions_frame(instructions_date, frame):
-                    repaired.append(f"instructions({instructions_date})")
+        repaired.extend(self._sync_day_nav(state, authority_last, expected_trade_rows))
+        repaired.extend(self._sync_next_instructions(state, authority_last))
         # pending 两队（确定性全量投影；一致 ⇒ store 内跳过写盘）
         pending_buys, pending_sells = self._project_pending_orders(
             self._pending_orders_from_state(state), state.positions
@@ -171,6 +175,21 @@ class PaperHostRecoveryMixin:
         repaired.extend(self._ensure_generation_published(authority_last))
         if repaired:
             logger.warning(f"半提交代受控修复（{authority_last}）：以权威快照重建投影 {repaired}")
+
+    def _sync_next_instructions(self, state: Any, corrected: str) -> List[str]:
+        """按权威计划补齐次日指令，保留股票指令的既有合并语义。"""
+        date = self._next_trade_date(corrected)
+        if date is None:
+            return []
+        frame = self._rebuild_day_instructions(state, corrected)
+        existing = self.store.load_instructions_frame(date)
+        if frame is None or not self._instruction_frame_differs(existing, frame):
+            return []
+        if self.store.write_instructions_frame(date, frame):
+            return [f"instructions({date})"]
+        if _etf_sup.remove_stale_etf_frame(self, date, existing):
+            return [f"instructions({date}, 清空ETF)"]
+        return []
 
     def _sync_day_nav(
         self, state: Any, corrected: str, day_trades: List[Dict[str, Any]]
@@ -187,10 +206,12 @@ class PaperHostRecoveryMixin:
             return ["nav(删除无成交日异常行)"]
         if not included or existing_nav_row is None:
             return []
-        initial = self.engine_kwargs.get("initial_capital")
-        if initial is None:
+        raw = self.store.load_engine_state_blob()
+        has_initial = self.engine_kwargs.get("initial_capital") is not None
+        if not has_initial and _etf_sup.saved_etf_state(raw) is None:
             return []
-        current_nav_row = self._build_nav_row(state.portfolio_values[-1], float(initial), corrected)
+        pv, initial = _etf_sup.nav_inputs_from_blob(self, raw, state)
+        current_nav_row = self._build_nav_row(pv, initial, corrected)
         if current_nav_row != existing_nav_row:
             logger.warning(
                 f"NAV 投影与当前 initial_capital 重建值不同（{corrected}），"
@@ -236,6 +257,13 @@ class PaperHostRecoveryMixin:
         clean/daily 当日帧（仅在需要价格时加载：买入计划/延迟买入存在时；缺失 ⇒
         fail-fast——无法确定指令股数，禁止静默产出不完整指令）。
         """
+        instructions_date = self._next_trade_date(corrected)
+        if instructions_date is not None:
+            restored = _etf_sup.restored_etf_instructions_from_blob(
+                self.store.load_engine_state_blob(), instructions_date
+            )
+            if restored is not None:
+                return self._validated_instruction_frame(restored)
         engine = self._new_engine({})
         restore_state(engine, state)
         buy_plan = engine.pending_signals.get(self._to_timestamp(corrected))
@@ -246,14 +274,7 @@ class PaperHostRecoveryMixin:
         )
         rows = (buy_plan or {}).get("instruction_rows")
         if rows is not None:
-            restored = pd.DataFrame(rows)
-            missing = [col for col in INSTRUCTION_COLUMNS if col not in restored.columns]
-            if missing:
-                raise PaperHostError(f"权威指令行缺少列: {missing}")
-            required = ("ts_code", "action", "shares", "price_type", "source_date")
-            if restored[list(required)].isna().any().any():
-                raise PaperHostError("权威指令行必要字段为空，拒绝恢复")
-            return restored.reindex(columns=list(INSTRUCTION_COLUMNS))
+            return self._validated_instruction_frame(pd.DataFrame(rows))
         if buy_plan and buy_plan.get("instruction_shares"):
             raise PaperHostError(
                 "权威计划缺少 instruction_rows，无法原样恢复指令；拒绝按当前行情/配置重算"
@@ -274,46 +295,17 @@ class PaperHostRecoveryMixin:
         else:
             engine.price_data_cache = pd.DataFrame(columns=["trade_date", "ts_code", "close"])
         frame, _ = self._build_instructions(engine, corrected, self._to_timestamp(corrected))
-        # 半提交恢复必须从权威计划恢复行集/股数/执行属性；重算只用于卖单等非计划行。
-        shares_map = (buy_plan or {}).get("instruction_shares") or {}
-        if shares_map:
-            price_type = str(
-                (buy_plan or {}).get("instruction_price_type")
-                or self.trading_config.buy_price
-            )
-            if frame is None or frame.empty:
-                frame = pd.DataFrame(columns=list(INSTRUCTION_COLUMNS))
-            existing = set(
-                frame.loc[frame["action"] == "buy", "ts_code"].astype(str)
-            )
-            reason = str((buy_plan or {}).get("instruction_reason") or "信号生成")
-            meta_all = (buy_plan or {}).get("completion_meta") or {}
-            signals = (buy_plan or {}).get("signals") or {}
-            for code, shares in shares_map.items():
-                code = str(code)
-                if int(shares) <= 0:
-                    continue
-                if code in existing:
-                    mask = (frame["action"] == "buy") & (frame["ts_code"].astype(str) == code)
-                    frame.loc[mask, "shares"] = int(shares)
-                    frame.loc[mask, "price_type"] = price_type
-                    continue
-                meta = meta_all.get(code) or {}
-                row = _new_instruction_row(
-                    code,
-                    "buy",
-                    int(shares),
-                    price_type,
-                    reason,
-                    corrected,
-                    target_weight=float(signals.get(code) or 0.0),
-                    original_signal_date=corrected,
-                    desired_position_count=int((buy_plan or {}).get("desired_position_count") or 0),
-                    retry_attempt=int(meta.get("attempts") or 0),
-                    replacement_slot_code=code,
-                )
-                frame = pd.concat([frame, pd.DataFrame([row])], ignore_index=True)
         return frame
+
+    @staticmethod
+    def _validated_instruction_frame(frame: pd.DataFrame) -> pd.DataFrame:
+        missing = [col for col in INSTRUCTION_COLUMNS if col not in frame.columns]
+        if missing:
+            raise PaperHostError(f"权威指令行缺少列: {missing}")
+        required = ["ts_code", "action", "shares", "price_type", "source_date"]
+        if frame[required].isna().any().any():
+            raise PaperHostError("权威指令行必要字段为空，拒绝恢复")
+        return frame.reindex(columns=list(INSTRUCTION_COLUMNS))
 
     @staticmethod
     def _instruction_frame_differs(existing: Optional[pd.DataFrame], frame: pd.DataFrame) -> bool:

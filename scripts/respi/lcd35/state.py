@@ -5,9 +5,10 @@ from scripts.respi.lcd35.charting import _load_intraday_chart
 class DisplayState:
     """数据线程与显示线程之间的共享状态。"""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.lock = threading.Lock()
         self.summary: Optional[dict] = None
+        self.status_hint: str = "正在加载账户..."
         self.update_time: str = "--:--"
         self.is_updating: bool = False
         self.update_step: str = ""

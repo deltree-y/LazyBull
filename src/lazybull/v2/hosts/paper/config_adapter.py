@@ -64,8 +64,11 @@ completion_window_days 取值登记
 
 from __future__ import annotations
 
+import math
+import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Union
+from typing import Any, Dict, Mapping, Optional, Tuple, Union
 
 from loguru import logger
 
@@ -91,7 +94,10 @@ __all__ = [
     "ENGINE_V2",
     "VALID_ENGINES",
     "PAPER_COMPLETION_WINDOW_DAYS",
+    "DEFENSIVE_ETF_SECTION_KEY",
+    "DefensiveEtfConfig",
     "load_paper_config",
+    "parse_defensive_etf_config",
     "resolve_engine",
     "resolve_model_version",
     "to_trading_config",
@@ -163,12 +169,56 @@ PAPER_CONFIG_TO_V2: Dict[str, str] = {name: name for name in _PAPER_CONFIG_KEYS}
 #: 规则只读引用旧 CONFIG_SECTION_NAMES）
 _FLATTEN_SECTION_NAMES = frozenset(CONFIG_SECTION_NAMES) | {"extra"}
 
+#: 防御 ETF 配置段键名（原生嵌套字典，不展平、不触发未消费键告警）
+DEFENSIVE_ETF_SECTION_KEY = "defensive_etf"
+_DEFENSIVE_ETF_ALLOWED_KEYS = frozenset(
+    {
+        "enabled",
+        "stock_weight",
+        "targets",
+        "rebalance_months",
+        "deadband_ratio",
+        "lot_size",
+        "stock_cash_buffer",
+        "commission_rate",
+        "min_commission",
+        "slippage",
+        "stamp_tax",
+    }
+)
+_ETF_CODE_PATTERN = re.compile(r"^[0-9]{6}\.(SH|SZ)$")
+
+
+@dataclass(frozen=True)
+class DefensiveEtfConfig:
+    """纸面账户防御 ETF 现货配置（默认关闭，80/10/10 等双桶自然现金流再平衡使用）。"""
+
+    enabled: bool = False
+    stock_weight: float = 1.0
+    targets: Tuple[Tuple[str, float], ...] = ()
+    rebalance_months: Tuple[int, ...] = (1, 7)
+    deadband_ratio: float = 0.01
+    lot_size: int = 100
+    stock_cash_buffer: float = 100.0
+    commission_rate: float = 0.0001954
+    min_commission: float = 5.0
+    slippage: float = 0.0005
+    stamp_tax: float = 0.0
+
+    def target_weights_dict(self) -> Dict[str, float]:
+        return dict(self.targets)
+
+    def etf_codes(self) -> Tuple[str, ...]:
+        return tuple(code for code, _ in self.targets)
+
+
 #: 配置消费面之外的合法键（未消费键审计日志的白名单部分）；
 #: ``capital_retention_ratio`` 有专属漂移告警（F19 处置，见 ``to_engine_kwargs``），
 #: 不再列入通用未消费键 debug 审计
 _KNOWN_UNCONSUMED_KEYS = frozenset(
     {
         ENGINE_SWITCH_KEY,
+        DEFENSIVE_ETF_SECTION_KEY,
         "weight_method",
         "capital_retention_ratio",
         "value_sleeve_version",
@@ -444,3 +494,146 @@ def to_engine_kwargs(flat: Mapping[str, Any], trading_config: TradingConfig) -> 
         "max_per_industry": trading_config.max_per_industry,
         "enable_trailing_early_rebalance": False,
     }
+
+
+def _parse_etf_finite_float(value: Any, field_name: str) -> float:
+    """将防御 ETF 数值字段解析为有限浮点数（显式拒绝 bool 与 NaN/Inf）。"""
+    if isinstance(value, bool):
+        raise PaperHostError(f"defensive_etf.{field_name} 不允许为布尔值: {value!r}")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise PaperHostError(f"defensive_etf.{field_name} 须为有限数值: {value!r}") from exc
+    if not math.isfinite(parsed):
+        raise PaperHostError(f"defensive_etf.{field_name} 须为有限数值: {value!r}")
+    return parsed
+
+
+def _parse_etf_targets(raw_targets: Any) -> Tuple[Tuple[str, float], ...]:
+    """校验并规范化 defensive_etf.targets（代码格式、碰撞检测、数值有限性）。"""
+    if not isinstance(raw_targets, Mapping):
+        raise PaperHostError("defensive_etf.targets 必须为字典映射")
+    parsed: Dict[str, float] = {}
+    for raw_code, raw_weight in raw_targets.items():
+        code = str(raw_code).strip().upper()
+        if not _ETF_CODE_PATTERN.fullmatch(code):
+            raise PaperHostError(
+                f"defensive_etf.targets 标的格式非法（须为 6 位代码 + .SH/.SZ）: {raw_code!r}"
+            )
+        if code in parsed:
+            raise PaperHostError(f"defensive_etf.targets 存在重复标的（规范化冲突）: {code}")
+        parsed[code] = _parse_etf_finite_float(raw_weight, f"targets[{code}]")
+    return tuple(sorted(parsed.items()))
+
+
+def _parse_rebalance_months(raw_months: Any) -> Tuple[int, ...]:
+    """校验 defensive_etf.rebalance_months（list/tuple，元素为 1..12 严格整数）。"""
+    if not isinstance(raw_months, (list, tuple)):
+        raise PaperHostError(
+            f"defensive_etf.rebalance_months 必须为列表或元组: {type(raw_months).__name__}"
+        )
+    months = set()
+    for item in raw_months:
+        if isinstance(item, bool) or not isinstance(item, int) or not (1 <= item <= 12):
+            raise PaperHostError(
+                f"defensive_etf.rebalance_months 元素须为 1..12 的整数: {item!r}"
+            )
+        months.add(item)
+    return tuple(sorted(months))
+
+
+def _validate_etf_weights(stock_weight: float, targets: Tuple[Tuple[str, float], ...]) -> None:
+    """校验开启态下的单标权重范围、股票权重范围及总权重守恒（和 == 1.0）。"""
+    for code, weight in targets:
+        if not (0.0 < weight < 1.0):
+            raise PaperHostError(
+                f"defensive_etf.targets[{code}] 权重须满足 0 < w < 1，收到 {weight!r}"
+            )
+    if not (0.0 < stock_weight < 1.0):
+        raise PaperHostError(
+            f"defensive_etf.stock_weight 须满足 0 < w < 1，收到 {stock_weight!r}"
+        )
+    total = stock_weight + sum(weight for _, weight in targets)
+    if abs(total - 1.0) > 1e-9:
+        raise PaperHostError(
+            f"defensive_etf 权重不守恒（stock_weight + sum(targets) = {total:.12g} != 1.0）"
+        )
+
+
+def _parse_etf_cost_and_exec(raw: Mapping[str, Any]) -> Dict[str, Any]:
+    """校验并解析开启态下的再平衡与交易费用参数。"""
+    rebalance_months = _parse_rebalance_months(raw.get("rebalance_months", (1, 7)))
+    deadband_ratio = _parse_etf_finite_float(raw.get("deadband_ratio", 0.01), "deadband_ratio")
+    if not (0.0 <= deadband_ratio <= 0.20):
+        raise PaperHostError(
+            f"defensive_etf.deadband_ratio 须在 [0.0, 0.20] 内，收到 {deadband_ratio!r}"
+        )
+    lot_size = raw.get("lot_size", 100)
+    if isinstance(lot_size, bool) or not isinstance(lot_size, int) or lot_size != 100:
+        raise PaperHostError(f"defensive_etf.lot_size 须为整数 100，收到 {lot_size!r}")
+    stock_cash_buffer = _parse_etf_finite_float(
+        raw.get("stock_cash_buffer", 100.0), "stock_cash_buffer"
+    )
+    commission_rate = _parse_etf_finite_float(
+        raw.get("commission_rate", 0.0001954), "commission_rate"
+    )
+    min_commission = _parse_etf_finite_float(raw.get("min_commission", 5.0), "min_commission")
+    slippage = _parse_etf_finite_float(raw.get("slippage", 0.0005), "slippage")
+    stamp_tax = _parse_etf_finite_float(raw.get("stamp_tax", 0.0), "stamp_tax")
+    for name, val in (
+        ("stock_cash_buffer", stock_cash_buffer),
+        ("commission_rate", commission_rate),
+        ("min_commission", min_commission),
+        ("slippage", slippage),
+    ):
+        if val < 0.0:
+            raise PaperHostError(f"defensive_etf.{name} 须 >= 0.0，收到 {val!r}")
+    if abs(stamp_tax) > 1e-12:
+        raise PaperHostError(
+            f"defensive_etf.stamp_tax 须为 0.0（场内 ETF 免印花税），收到 {stamp_tax!r}"
+        )
+    return {
+        "rebalance_months": rebalance_months,
+        "deadband_ratio": deadband_ratio,
+        "lot_size": lot_size,
+        "stock_cash_buffer": stock_cash_buffer,
+        "commission_rate": commission_rate,
+        "min_commission": min_commission,
+        "slippage": slippage,
+        "stamp_tax": stamp_tax,
+    }
+
+
+def parse_defensive_etf_config(flat: Mapping[str, Any]) -> DefensiveEtfConfig:
+    """解析并闭集校验纸面配置中的 defensive_etf 段。"""
+    if not isinstance(flat, Mapping):
+        raise PaperHostError(f"扁平配置形态非法（须为 Mapping）: {type(flat).__name__}")
+    raw = flat.get(DEFENSIVE_ETF_SECTION_KEY)
+    if raw is None:
+        return DefensiveEtfConfig()
+    if not isinstance(raw, Mapping):
+        raise PaperHostError("defensive_etf 配置段必须为字典映射")
+    unknown = sorted(set(raw.keys()) - _DEFENSIVE_ETF_ALLOWED_KEYS)
+    if unknown:
+        raise PaperHostError(f"defensive_etf 存在未知配置键: {unknown}")
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise PaperHostError(f"defensive_etf.enabled 必须为布尔值，收到 {enabled!r}")
+    if not enabled:
+        return DefensiveEtfConfig()
+    targets = _parse_etf_targets(raw.get("targets", {}))
+    stock_weight = _parse_etf_finite_float(raw.get("stock_weight", 1.0), "stock_weight")
+    if not targets or all(weight == 0.0 for _, weight in targets):
+        if abs(stock_weight - 1.0) <= 1e-9:
+            return DefensiveEtfConfig()
+        raise PaperHostError(
+            f"defensive_etf.targets 权重和为 0 时 stock_weight 必须为 1.0，收到 {stock_weight!r}"
+        )
+    _validate_etf_weights(stock_weight, targets)
+    params = _parse_etf_cost_and_exec(raw)
+    return DefensiveEtfConfig(
+        enabled=True,
+        stock_weight=stock_weight,
+        targets=targets,
+        **params,
+    )

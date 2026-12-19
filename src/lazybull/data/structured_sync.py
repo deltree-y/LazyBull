@@ -13,6 +13,7 @@ from loguru import logger
 
 from src.lazybull.data.sw_industry_pit import build_code_table, fetch_history_raw
 
+from .fund_market_sync import etf_partition_identities, sync_etf_market  # noqa: F401
 from .market_history import align_adjusted_prices, day_path
 
 MACD_FAMILIES = ("daily", "adj_factor")

@@ -6,7 +6,7 @@
 import json
 import math
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import pandas as pd
 from loguru import logger
@@ -553,7 +553,104 @@ def _ensure_value_history(
     return market, {"macd_repaired_days": len(older), "window_repaired_days": len(recent)}
 
 
-def ensure_value_day(data_root: Path, day: str, client: Optional[TushareClient] = None) -> Path:
+def _write_value_receipt(receipt: Path, details: Dict[str, Any]) -> None:
+    """以临时文件原子替换写入当日资料回执。"""
+    temporary = receipt.with_suffix(".tmp")
+    temporary.write_text(json.dumps(details, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(receipt)
+
+
+def _prev_trade_day(calendar: Sequence[str], day: str) -> Optional[str]:
+    """返回交易日历中严格小于 day 的最后一个开市日；若为首日返回 None。"""
+    prior = [stamp for stamp in calendar if stamp < day]
+    return prior[-1] if prior else None
+
+
+def _sync_and_verify_value_etfs(
+    root: Path,
+    client: TushareClient,
+    day: str,
+    codes: Tuple[str, ...],
+    prev_day: Optional[str],
+) -> Tuple[Dict[str, Any], Dict[str, str]]:
+    """同步场内 ETF 数据并执行就绪门禁，缺口非空直接抛 ValueError。"""
+    from src.lazybull.data.fund_market_sync import (
+        check_etf_readiness,
+        etf_partition_identities,
+        sync_etf_market,
+    )
+
+    etf_summary = sync_etf_market(root, client, day, codes)
+    etf_gaps = check_etf_readiness(root, codes, day, prev_day)
+    if etf_gaps:
+        raise ValueError(f"场内 ETF {day} 未就绪: {etf_gaps}")
+    return etf_summary, etf_partition_identities(root, day, codes)
+
+
+def _receipt_etf_satisfied(
+    root: Path,
+    data: Dict[str, Any],
+    day: str,
+    codes: Tuple[str, ...],
+    recorded_codes: set[str],
+    prev_day: Optional[str],
+) -> bool:
+    """判断已存在回执中的 ETF 记录是否已覆盖并满足当前代码集合。"""
+    from src.lazybull.data.fund_market_sync import check_etf_readiness, etf_partition_identities
+
+    if not (set(codes) <= recorded_codes):
+        return False
+    try:
+        current_ids = etf_partition_identities(root, day, sorted(recorded_codes))
+    except FileNotFoundError:
+        return False
+    if data.get("etf_identities") != current_ids:
+        return False
+    return not check_etf_readiness(root, codes, day, prev_day)
+
+
+def _check_or_patch_value_receipt(
+    root: Path,
+    receipt: Path,
+    day: str,
+    client: Optional[TushareClient],
+    codes: Tuple[str, ...],
+) -> Path:
+    """校验已存在的当日资料回执，并在需要时增量补同步 ETF 字段。"""
+    from src.lazybull.data.market_history import market_calendar
+    from src.lazybull.data.structured_sync import EVENT_APIS, daily_identities
+
+    data = json.loads(receipt.read_bytes())
+    if (
+        data["day"] != day
+        or set(data["announcements"]) != set(EVENT_APIS)
+        or data["daily_identities"] != daily_identities(root, day)
+    ):
+        raise ValueError(f"当日资料回执损坏 {receipt}")
+    if not codes:
+        return receipt
+    prev_day = _prev_trade_day(market_calendar(root), day)
+    recorded_codes = set((data.get("etf_daily") or {}).get("codes") or ())
+    if _receipt_etf_satisfied(root, data, day, codes, recorded_codes, prev_day):
+        return receipt
+    active_client = client if client is not None else TushareClient(official_https=True)
+    merged_codes = tuple(sorted(recorded_codes | set(codes)))
+    etf_summary, etf_ids = _sync_and_verify_value_etfs(
+        root, active_client, day, merged_codes, prev_day
+    )
+    data["etf_daily"] = etf_summary
+    data["etf_identities"] = etf_ids
+    _write_value_receipt(receipt, data)
+    return receipt
+
+
+def ensure_value_day(
+    data_root: Path,
+    day: str,
+    client: Optional[TushareClient] = None,
+    *,
+    etf_codes: Sequence[str] = (),
+) -> Path:
     """Bot 和数据协调器共用日更入口；完成结构化来源更新后发布该日资料回执。"""
     from src.lazybull.data.market_history import market_calendar
     from src.lazybull.data.structured_sync import (
@@ -570,20 +667,14 @@ def ensure_value_day(data_root: Path, day: str, client: Optional[TushareClient] 
     from src.lazybull.v2.store.write_lock import _WriteLock
 
     TradeDate.from_str(day)
+    codes = tuple(sorted({str(code).strip().upper() for code in etf_codes if str(code).strip()}))
     root = Path(data_root)
     folder = root / "features/value_daily_ready"
     folder.mkdir(parents=True, exist_ok=True)
     receipt = folder / f"{day}.json"
     with _WriteLock(folder / ".write.lock"):
         if receipt.is_file():
-            data = json.loads(receipt.read_bytes())
-            if (
-                data["day"] != day
-                or set(data["announcements"]) != set(EVENT_APIS)
-                or data["daily_identities"] != daily_identities(root, day)
-            ):
-                raise ValueError(f"当日资料回执损坏 {receipt}")
-            return receipt
+            return _check_or_patch_value_receipt(root, receipt, day, client, codes)
         storage = Storage(root_path=str(root))
         if client is None:
             client = TushareClient(official_https=True)
@@ -610,7 +701,7 @@ def ensure_value_day(data_root: Path, day: str, client: Optional[TushareClient] 
             for group in ("cs_infer", "cs_train")
         ):
             build_value_base(root, day)
-        details = {
+        details: Dict[str, Any] = {
             "day": day,
             "daily": market,
             "history": history,
@@ -620,7 +711,10 @@ def ensure_value_day(data_root: Path, day: str, client: Optional[TushareClient] 
             "observed_revisions": observed_revisions,
             "daily_identities": daily_identities(root, day),
         }
-        temporary = receipt.with_suffix(".tmp")
-        temporary.write_text(json.dumps(details, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(receipt)
+        if codes:
+            prev_day = _prev_trade_day(calendar, day)
+            details["etf_daily"], details["etf_identities"] = _sync_and_verify_value_etfs(
+                root, client, day, codes, prev_day
+            )
+        _write_value_receipt(receipt, details)
     return receipt

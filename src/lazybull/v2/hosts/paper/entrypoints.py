@@ -15,12 +15,11 @@ import yaml
 from loguru import logger
 
 from src.lazybull.common.config import get_shenwan_level
-from src.lazybull.paper.models import AccountState, Position
 from src.lazybull.data.ensure import ensure_value_day
+from src.lazybull.data.fund_market_sync import load_etf_names
+from src.lazybull.paper.models import AccountState, Position
 from src.lazybull.v2.core.accounting.engine_state import loads_blob
 from src.lazybull.v2.hosts.paper.config_adapter import (
-    ENGINE_LEGACY,
-    ENGINE_V2,
     PaperHostError,
     _flatten_grouped_config,
     load_paper_config,
@@ -28,6 +27,7 @@ from src.lazybull.v2.hosts.paper.config_adapter import (
 )
 from src.lazybull.v2.hosts.paper.factory import create_paper_host, format_host_model_info
 from src.lazybull.v2.hosts.paper.host import PaperDayResult
+from src.lazybull.v2.hosts.paper.instruction_format import load_display_fund_daily
 from src.lazybull.v2.hosts.paper.nav_valuation import published_sleeve_valuation, same_value
 from src.lazybull.v2.hosts.paper.positions_display import format_positions_overview
 from src.lazybull.v2.hosts.paper.state_store import GENERATION_INFO_KEY, PaperStateStore
@@ -145,7 +145,12 @@ def run_v2_day(
             if previous is not None and host._next_trade_date(previous) not in (None, day):
                 raise PaperHostError(f"应从 {previous} 的下一交易日逐日推进，收到 {day}")
             require_market_close(day, pd.Timestamp.now(tz="Asia/Shanghai"))
-            ensure_value_day(host.panel_store.root, day)
+            etf_config = getattr(host, "defensive_etf_config", None)
+            etf_codes = etf_config.etf_codes() if etf_config is not None else ()
+            if etf_codes:
+                ensure_value_day(host.panel_store.root, day, etf_codes=etf_codes)
+            else:
+                ensure_value_day(host.panel_store.root, day)
             host = create_paper_host(store=paper_root, config_flat=flat, data_root=data_root)
     host.run_t1(trade_date)
     result = host.last_day_result
@@ -188,12 +193,18 @@ def load_v2_account_state(store: PaperStateStore) -> AccountState:
 
 
 def _load_mark_prices(data_root: Path, trade_date: str) -> Dict[str, float]:
-    """读取当日 clean/daily 估值价：优先 close，缺失回退 pre_close。"""
+    """读取当日股票与场内基金的估值价，股票行情优先。"""
     day = trade_date.replace("-", "")
     path = data_root / "clean" / "daily" / f"{day[:4]}-{day[4:6]}-{day[6:]}.parquet"
     if not path.is_file():
         raise PaperHostError(f"v2 持仓展示行情缺失: {path}")
     frame = pd.read_parquet(path, columns=["ts_code", "close", "pre_close"])
+    funds = load_display_fund_daily(data_root, day)
+    return {**_mark_prices_from_frame(funds), **_mark_prices_from_frame(frame)}
+
+
+def _mark_prices_from_frame(frame: pd.DataFrame) -> Dict[str, float]:
+    """优先使用收盘价，缺失时使用昨收。"""
     prices: Dict[str, float] = {}
     for record in frame.to_dict("records"):
         for column in ("close", "pre_close"):
@@ -207,19 +218,32 @@ def _load_mark_prices(data_root: Path, trade_date: str) -> Dict[str, float]:
 _SHENWAN_LEVEL_LABELS = {"l1": "申万一级", "l2": "申万二级", "l3": "申万三级"}
 
 
+def _etf_category_label(ts_code: str, etf_names: Mapping[str, str]) -> Optional[str]:
+    code, _, suffix = ts_code.upper().partition(".")
+    name = etf_names.get(ts_code, "")
+    is_fund = (
+        ts_code in etf_names
+        or (suffix == "SH" and code.startswith(("50", "51", "52", "56", "58")))
+        or (suffix == "SZ" and code.startswith(("15", "16", "18")))
+    )
+    if not is_fund:
+        return None
+    if "债" in name or ts_code in ("511260.SH", "511010.SH"):
+        return "国债ETF"
+    if "黄金" in name or ts_code in ("518880.SH", "159934.SZ", "159937.SZ", "518800.SH"):
+        return "黄金ETF"
+    return "场内ETF"
+
+
 def _load_stock_names(data_root: Path) -> Dict[str, str]:
-    """股票中文名映射（clean/stock_basic）；缺失时降级为空表，展示列填 ``-``。"""
+    """读取证券中文名，clean/stock_basic 优先。"""
+    etf_names = load_etf_names(data_root)
     path = data_root / "clean" / "stock_basic.parquet"
     if not path.is_file():
         logger.warning(f"v2 持仓展示缺少股票基础信息，名称列降级为 -: {path}")
-        return {}
+        return etf_names
     frame = pd.read_parquet(path, columns=["ts_code", "name"])
-    names: Dict[str, str] = {}
-    for record in frame.to_dict("records"):
-        name = record.get("name")
-        if isinstance(name, str) and name.strip():
-            names[str(record["ts_code"])] = name.strip()
-    return names
+    return {**etf_names, **_collect_names(frame, "name")}
 
 
 def _collect_names(frame: pd.DataFrame, column: str) -> Dict[str, str]:
@@ -271,6 +295,9 @@ def _load_industries(data_root: Path, trade_date: str) -> tuple[Dict[str, str], 
         else:
             industries = _collect_names(frame, column)
     industries.update(_load_pit_industries(data_root, trade_date.replace("-", ""), level))
+    etf_names = load_etf_names(data_root)
+    for code in etf_names.keys() - industries.keys():
+        industries[code] = _etf_category_label(code, etf_names) or "场内ETF"
     return industries, label
 
 
@@ -296,12 +323,17 @@ def format_v2_positions(
     if day == receipt.get("trade_date") and not same_value(total, receipt.get("nav")):
         raise PaperHostError(f"持仓总资产与当日发布金额不符 {day}")
     industries, industry_label = _load_industries(root, day)
+    stock_names = _load_stock_names(root)
+    for code in account.positions.keys() - industries.keys():
+        if category := _etf_category_label(code, {}):
+            name = stock_names.get(code, "")
+            industries[code] = _etf_category_label(code, {code: name}) or category
     return format_positions_overview(
         trade_date=trade_date,
         account=account,
         prices=prices,
         total_value=total,
-        stock_names=_load_stock_names(root),
+        stock_names=stock_names,
         industries=industries,
         industry_label=industry_label,
     )
@@ -318,7 +350,9 @@ def assert_legacy_rollback_allowed(store: PaperStateStore) -> None:
     manifest = json.loads(path.read_text(encoding="utf-8"))
     current_hash = hashlib.sha256(raw).hexdigest()
     account_path = store.state_path / "account.json"
-    account_hash = hashlib.sha256(account_path.read_bytes()).hexdigest() if account_path.is_file() else None
+    account_hash = (
+        hashlib.sha256(account_path.read_bytes()).hexdigest() if account_path.is_file() else None
+    )
     if manifest.get("validated") is not True or manifest.get("engine_state_sha256") != current_hash:
         raise PaperHostError("D11 回滚清单缺失/身份不符，拒绝 legacy 接回陈旧状态")
     account = json.loads(account_path.read_text(encoding="utf-8")) if account_path.is_file() else {}
@@ -346,7 +380,10 @@ def assert_complete_generation(store: PaperStateStore) -> dict:
         raise PaperHostError(
             f"v2 半提交代禁止只读发布: trade_date={day!r} run_kind={kind!r}"
         )
-    return {"trade_date": day, **published_sleeve_valuation(generation, blob["fields"])}
+    return {
+        "trade_date": day,
+        **published_sleeve_valuation(generation, blob["fields"], blob.get("defensive_etf_state")),
+    }
 
 
 def assert_complete_generation_at(paper_root: Path, smb_reader: Any = None) -> dict:
@@ -387,9 +424,10 @@ def load_display_nav(storage: Any, paper: Path | str, reader: Any) -> Optional[p
     config = storage.load_config()
     if config is None and reader is not None:
         raise ValueError("远端账户配置尚不可读")
-    if (config or {}).get("value_sleeve_version") == "A2.0":
+    if _flatten_grouped_config(config or {}).get("value_sleeve_version") == "A2.0":
         last = nav.iloc[-1]
         record = published_account_day(Path(paper), reader, str(last["trade_date"]))
-        if not math.isclose(float(last["total_value"]), float(record["nav"]), rel_tol=0, abs_tol=1e-6):
+        total, published = float(last["total_value"]), float(record["nav"])
+        if not math.isclose(total, published, rel_tol=0, abs_tol=1e-6):
             raise ValueError(f"净值投影与当日发布金额不符 {record['trade_date']}")
     return nav

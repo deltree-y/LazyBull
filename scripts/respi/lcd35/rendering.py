@@ -7,6 +7,7 @@ from scripts.respi.lcd35.industry import _value_color
 from scripts.respi.lcd35.charting import *  # noqa: F401,F403
 from scripts.respi.lcd35.charting import _normalize_cycle_price
 from scripts.respi.lcd35.data_pipeline import *  # noqa: F401,F403
+from scripts.respi.lcd35.etf_and_smb_support import draw_lcd_status_hint
 from scripts.respi.lcd35.system_io import *  # noqa: F401,F403
 from scripts.respi.lcd35.state import DisplayState
 
@@ -52,6 +53,7 @@ def _render(state: DisplayState) -> None:
 
     with state.lock:
         summary = state.summary
+        status_hint = str(getattr(state, "status_hint", "") or "")
         last_update_time = state.update_time
         is_updating = getattr(state, 'is_updating', False)
         update_step = str(getattr(state, 'update_step', '') or '')
@@ -140,8 +142,11 @@ def _render(state: DisplayState) -> None:
     if summary is None:
         bbox_wait = draw.textbbox((0, 0), "等待数据...", font=font_md)
         ww = bbox_wait[2] - bbox_wait[0]
-        draw.text((lp_x + (LEFT_W - ww) // 2, lp_y + PANEL_H // 2 - 12),
+        draw.text((lp_x + (LEFT_W - ww) // 2, lp_y + PANEL_H // 2 - 20),
                   "等待数据...", fill=COLOR_LABEL, font=font_md)
+        draw_lcd_status_hint(
+            draw, font_label, status_hint, lp_x, lp_y + PANEL_H // 2 + 10, LEFT_W, COLOR_LABEL,
+        )
     else:
         mkt_val = summary['market_value']
         total_ast = summary['total_assets']

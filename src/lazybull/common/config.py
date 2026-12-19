@@ -24,7 +24,10 @@ class Config:
         self._config: Dict[str, Any] = {}
 
         # 加载环境变量
-        load_dotenv()
+        root_env = Path(__file__).resolve().parents[3] / ".env"
+        if root_env.is_file():
+            load_dotenv(dotenv_path=root_env, override=False)
+        load_dotenv(override=False)
 
         # 加载配置文件
         if config_path:

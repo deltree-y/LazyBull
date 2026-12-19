@@ -1,6 +1,14 @@
-from scripts.respi.lcd35._context import Optional
-from scripts.respi.lcd35.core import *  # noqa: F401,F403
-from scripts.respi.lcd35.core import _coerce_float, _format_mmdd, _get_shenwan_levels_mapping
+from scripts.respi.lcd35._context import Optional, np
+from scripts.respi.lcd35.core import (
+    COLOR_GREEN,
+    COLOR_NEUTRAL,
+    COLOR_RED,
+    INTRADAY_STOCK_PCT_ABS_LIMIT,
+    _coerce_float,
+    _format_mmdd,
+    _get_shenwan_levels_mapping,
+)
+from scripts.respi.lcd35.etf_and_smb_support import is_etf_code, resolve_lcd_industry_name
 
 
 def _normalize_ts_code_key(ts_code: object) -> str:
@@ -18,6 +26,7 @@ def _value_color(value: float) -> tuple[int, int, int]:
     if value < 0:
         return COLOR_GREEN
     return COLOR_NEUTRAL
+
 
 def _derive_intraday_pre_close(price: object, pct_chg: object) -> Optional[float]:
     """在昨收缺失时，依据现价与涨跌幅反推昨收。"""
@@ -137,20 +146,6 @@ def _build_industry_panel_from_prices(
     total_negative = 0
     total_pnl_amount = 0.0
 
-    l1_set: set[str] = set()
-    l2_set: set[str] = set()
-    l3_set: set[str] = set()
-    for ts_code in positions.keys():
-        level_tuple = industry_levels_mapping.get(ts_code)
-        if level_tuple is None:
-            continue
-        if level_tuple[0]:
-            l1_set.add(level_tuple[0])
-        if level_tuple[1]:
-            l2_set.add(level_tuple[1])
-        if level_tuple[2]:
-            l3_set.add(level_tuple[2])
-
     for ts_code, pos in positions.items():
         shares = _coerce_float(getattr(pos, 'shares', 0))
         buy_price = _coerce_float(getattr(pos, 'buy_price', 0))
@@ -177,10 +172,7 @@ def _build_industry_panel_from_prices(
         elif pnl_pct < 0:
             total_negative += 1
 
-        level_tuple = industry_levels_mapping.get(ts_code)
-        industry_name = level_tuple[0] if level_tuple else '未知行业'
-        if not industry_name:
-            industry_name = '未知行业'
+        industry_name, _ = resolve_lcd_industry_name(ts_code, industry_levels_mapping.get(ts_code))
         item = industry_stats.setdefault(
             industry_name,
             {
@@ -191,19 +183,49 @@ def _build_industry_panel_from_prices(
             },
         )
         item['pnl_amount'] += pnl_amount
-        if pnl_pct >= 0:
-            item['positive_count'] += 1
-        elif pnl_pct < 0:
-            item['negative_count'] += 1
+        item['positive_count'] += int(pnl_pct >= 0)
+        item['negative_count'] += int(pnl_pct < 0)
 
     if not industry_stats:
         return None
 
-    positive_total_pnl_amount = sum(max(float(info['pnl_amount']), 0.0) for info in industry_stats.values())
-    negative_total_pnl_amount_abs = sum(max(-float(info['pnl_amount']), 0.0) for info in industry_stats.values())
+    l1_count, l2_count, l3_count = _count_shenwan_levels(positions, industry_levels_mapping)
+    contribution_basis = "intraday_total_pnl" if mode == "intraday" else "cycle_total_pnl"
+    return {
+        'total_positive': total_positive,
+        'total_negative': total_negative,
+        'position_count': len(positions),
+        'total_pnl_amount': total_pnl_amount,
+        'contribution_basis': contribution_basis,
+        'l1_industry_count': l1_count,
+        'l2_industry_count': l2_count,
+        'l3_industry_count': l3_count,
+        'industries': _industry_contribution_rows(industry_stats),
+    }
+
+
+def _count_shenwan_levels(
+    positions: dict, mapping: dict[str, tuple[str, str, str]],
+) -> tuple[int, int, int]:
+    levels = [set(), set(), set()]
+    for code in positions:
+        if is_etf_code(code):
+            continue
+        for seen, name in zip(levels, mapping.get(code, ())):
+            if name:
+                seen.add(name)
+    return len(levels[0]), len(levels[1]), len(levels[2])
+
+
+def _industry_contribution_rows(industry_stats: dict[str, dict]) -> list[dict]:
+    positive_total_pnl_amount = sum(
+        max(float(info['pnl_amount']), 0.0) for info in industry_stats.values()
+    )
+    negative_total_pnl_amount_abs = sum(
+        max(-float(info['pnl_amount']), 0.0) for info in industry_stats.values()
+    )
 
     industries = []
-    contribution_basis = "intraday_total_pnl" if mode == "intraday" else "cycle_total_pnl"
     for _, info in industry_stats.items():
         pnl_amount = float(info['pnl_amount'])
         contribution_ratio = 0.0
@@ -225,20 +247,12 @@ def _build_industry_panel_from_prices(
 
     industries.sort(key=lambda item: (item['pnl_amount'], item['industry']), reverse=True)
 
-    return {
-        'total_positive': total_positive,
-        'total_negative': total_negative,
-        'position_count': len(positions),
-        'total_pnl_amount': total_pnl_amount,
-        'contribution_basis': contribution_basis,
-        'l1_industry_count': len(l1_set),
-        'l2_industry_count': len(l2_set),
-        'l3_industry_count': len(l3_set),
-        'industries': industries,
-    }
+    return industries
 
 
-def _format_rebalance_status(next_rebalance_date: Optional[str], days_to_rebalance: Optional[int]) -> str:
+def _format_rebalance_status(
+    next_rebalance_date: Optional[str], days_to_rebalance: Optional[int],
+) -> str:
     """格式化顶部下次调仓文案。"""
     if next_rebalance_date and len(next_rebalance_date) == 8 and next_rebalance_date.isdigit():
         date_str = _format_mmdd(next_rebalance_date)

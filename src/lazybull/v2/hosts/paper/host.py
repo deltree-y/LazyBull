@@ -109,8 +109,6 @@ T+1 指令帧、pending 两队经宿主核对重建——快照经 ⑤ 定稿修
 
 from __future__ import annotations
 
-import json
-import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -137,18 +135,16 @@ from src.lazybull.v2.common.types import (
     TSCode,
 )
 from src.lazybull.v2.core.accounting.engine_state import (
-    dumps_blob,
-    export_state,
     loads_blob,
     restore_state,
     state_from_blob,
-    state_to_blob,
 )
 from src.lazybull.v2.core.accounting.nav import calculate_nav
 from src.lazybull.v2.core.decision.portfolio_merger import SingleSleevePortfolioMerger
 from src.lazybull.v2.core.execution.live_schedule import settle_live_day
 from src.lazybull.v2.core.execution.ml_signal_feed import BacktestEngineML
 from src.lazybull.v2.hosts.native_engine import NativeMergeBacktestEngineML
+from src.lazybull.v2.hosts.paper import defensive_etf_support as _etf_sup
 from src.lazybull.v2.hosts.paper.config_adapter import (
     ENGINE_V2,
     PaperHostError,
@@ -166,10 +162,7 @@ from src.lazybull.v2.hosts.paper.daily_assembly import (
     assemble_daily_data,
 )
 from src.lazybull.v2.hosts.paper.instruction_format import format_instruction_frame_lines
-from src.lazybull.v2.hosts.paper.instruction_projection import (
-    inject_instruction_shares,
-    resolve_t0_status,
-)
+from src.lazybull.v2.hosts.paper.instruction_projection import resolve_t0_status
 from src.lazybull.v2.hosts.paper.readiness_evidence import (
     append_quality_summary,
     read_value_ranking_note,
@@ -185,11 +178,9 @@ from src.lazybull.v2.hosts.paper.schedule import (
     validate_schedule,
     wire_day_inputs,
 )
-from src.lazybull.v2.hosts.paper.nav_valuation import published_sleeve_valuation
 from src.lazybull.v2.hosts.paper.state_store import (
     GENERATION_INFO_KEY,
     PaperStateStore,
-    build_account_projection,
     build_instruction_frame,
     build_ranked_candidates_projection,
     build_stop_loss_projection,
@@ -289,6 +280,8 @@ class PaperHost(PaperHostRecoveryMixin):
         portfolio_merger: Optional[PortfolioMerger] = None,
         schedule_mode: str = "live",
         replay_calendar: Optional[List[pd.Timestamp]] = None,
+        defensive_etf_config: Any = None,
+        total_initial_capital: Optional[float] = None,
     ) -> None:
         if store.is_remote:
             raise PaperHostError(
@@ -315,6 +308,7 @@ class PaperHost(PaperHostRecoveryMixin):
         self.panel_store = panel_store
         self.trading_calendar = list(trading_calendar)
         self.engine_kwargs = dict(engine_kwargs)
+        _etf_sup.configure_paper_etf(self, defensive_etf_config, total_initial_capital)
         self.feature_columns = list(feature_columns)
         self.train_params: Mapping[str, Any] = dict(train_params or {})
         self.freshness_members = freshness_members
@@ -327,19 +321,14 @@ class PaperHost(PaperHostRecoveryMixin):
         self.schedule_mode = schedule_mode
         self.replay_calendar = replay_calendar
         self.portfolio_merger = portfolio_merger or SingleSleevePortfolioMerger()
-        # DataLoader 由注入的 Storage 派生（E4：data_storage 是注入件，非隐藏全局创建）；
-        # 显式注入 data_loader 时保留其实例语义（T2 评审处置）
-        self.loader = (
-            data_loader
-            if data_loader is not None
-            else DataLoader(storage=data_storage, verbose=verbose)
+        self.loader = data_loader if data_loader is not None else DataLoader(
+            storage=data_storage, verbose=verbose
         )
         self._calendar_strs = calendar_strs
         self._calendar_str_set = frozenset(calendar_strs)
         self.last_day_result: Optional[PaperDayResult] = None
         self.generation_details: Dict[str, Any] = {}
-        # 相位留痕（run_t1 顺序断言面）：[(日期, 相位)]，相位 ∈ policy_eval/day_drive/day_read；
-        # 有界（bot 长驻进程防爆内存，T2 评审处置）：超上限裁前半段
+        # 有界相位留痕，供 run_t1 顺序断言。
         self._phase_trace: List[Tuple[str, str]] = []
 
     def _trace(self, date: str, phase: str) -> None:
@@ -457,25 +446,21 @@ class PaperHost(PaperHostRecoveryMixin):
         engine = self._new_engine(assembly.features_by_date)
         self._restore_or_init_anchor(engine, corrected_ts)
         self._wire_day_inputs(engine, corrected_ts, assembly.price_data)
-        day, was_signal_day, step_calendar = prepare_daily_schedule(self, engine, corrected_ts)
-        trade_start = len(engine.trades)
-        engine.run_step(corrected_ts, step_calendar, assembly.price_data)
-        if day is not None:
-            settle_live_day(engine, corrected_ts, day)
-        if fills is not None:
-            # 提交前核对（硬项③，零副作用拒绝：不一致 ⇒ 当日未落盘，可修正后重试）
-            self._reconcile_fills_precommit(engine, trade_start, fills)
-        return self._commit_day(
-            engine,
-            requested,
-            corrected,
-            corrected_ts,
-            run_kind,
-            trade_start,
-            was_signal_day,
-            expected_base_date=expected_base_date,
-            readiness=assembly.readiness,
-        )
+        try:
+            _etf_sup.attach_paper_etf_coordinator(self, engine, corrected)
+            day, was_signal_day, step_calendar = prepare_daily_schedule(self, engine, corrected_ts)
+            trade_start = len(engine.trades)
+            engine.run_step(corrected_ts, step_calendar, assembly.price_data)
+            if day is not None:
+                settle_live_day(engine, corrected_ts, day)
+            if fills is not None:
+                self._reconcile_fills_precommit(engine, trade_start, fills)
+            return self._commit_day(
+                engine, requested, corrected, corrected_ts, run_kind, trade_start, was_signal_day,
+                expected_base_date=expected_base_date, readiness=assembly.readiness,
+            )
+        finally:
+            self._active_etf_coord = None
 
     # ------------------------------------------------------------------
     # 前置守卫与数据组装
@@ -548,6 +533,7 @@ class PaperHost(PaperHostRecoveryMixin):
                 previous_boards=self._previous_board(corrected) if published else None,
                 live=self.schedule_mode == "live",
             )
+            _etf_sup.apply_etf_readiness_gate(self, corrected, assembly)
             if published and assembly.readiness.ok:
                 board = assembly.features_by_date[corrected]
                 self.generation_details = {
@@ -643,59 +629,27 @@ class PaperHost(PaperHostRecoveryMixin):
             engine.plan_residual_completion(corrected_ts)
         # T0 指令必须先于权威快照确定；把固化股数写回同一份 pending 信号，
         # 供 T1 与投影消费同一份计划（不能在 T1 再按权重重算）。
-        frame, instructions_date = self._build_instructions(engine, corrected, corrected_ts)
-        blob = state_to_blob(export_state(engine))
-        if self.schedule_mode != "replay":
-            inject_instruction_shares(blob, frame)
+        frame, instructions_date, blob = _etf_sup.build_joint_instructions_and_blob(
+            self, engine, corrected, corrected_ts
+        )
         # 提交相位随权威原子点持久化：崩溃在 runs 记录前时，跨日恢复仍能补齐原代标记。
         blob[GENERATION_INFO_KEY] = {
             "trade_date": corrected, "run_kind": run_kind, **self.generation_details,
         }
-        blob_bytes = dumps_blob(blob)
-        orders = (
-            self._orders_from_instruction_frame(frame, engine.positions)
-            if frame is not None
-            else []
+        account, trade_rows, nav_row, nav_value, joint_positions = (
+            _etf_sup.build_joint_day_projections(self, engine, blob, corrected, day_trades)
         )
-        if orders:
-            netted = list(self.portfolio_merger.net_across_sleeves(orders))
-            if netted != orders:
-                raise PaperHostError(
-                    "单袖 S6 返回序列发生变化，T3 只允许原序列直通；"
-                    "跨袖净额化/改写归 P6.5，当日尚未提交"
-                )
-            orders = netted
+        orders = self._net_instruction_orders(frame, joint_positions)
         pending_buys, pending_sells = self._project_pending_queues(engine)
-        trade_rows = [self._project_trade_row(record) for record in day_trades]
-        nav_row = self._project_nav_row(engine, corrected, day_trades)
         t0_status = resolve_t0_status(engine, corrected_ts, was_signal_day)
-        nav_value = (
-            float(engine.portfolio_values[-1]["portfolio_value"])
-            if engine.portfolio_values
-            else None
+        run_record = _etf_sup.build_run_record(
+            self, blob, corrected, run_kind, t0_status, orders, trade_rows,
+            pending_buys, pending_sells, nav_value,
         )
-        run_record = {
-            "trade_date": corrected,
-            **published_sleeve_valuation(blob[GENERATION_INFO_KEY], blob["fields"]),
-            # engine 字段语义 = 配置解析结果（Q9 切换键），非「实际驱动引擎」注记——
-            # v2 宿主驱动时当日恒由 v2 引擎执行（T2 评审处置登记，防影子记录读者误读）
-            "engine": self.engine_mode,
-            "run_kind": run_kind,
-            "t0_status": t0_status,
-            "buy_price_type": self.trading_config.buy_price,
-            "sell_price_type": self.trading_config.sell_price,
-            "instructions_count": len(orders),
-            "orders_count": len(orders),
-            "fills_count": len(trade_rows),
-            "pending_buys_count": len(pending_buys),
-            "pending_sells_count": len(pending_sells),
-            "nav": nav_value,
-            "timestamp": pd.Timestamp.now().isoformat(),
-        }
         self.store.commit_day(
             date=corrected,
-            engine_state_blob=blob_bytes,
-            account=build_account_projection(engine.current_capital, engine.positions, corrected),
+            engine_state_blob=_etf_sup.dump_day_blob(blob, run_record),
+            account=account,
             strategy_state=build_strategy_state_projection(engine._last_rebalance_nav),
             ranked_candidates=self._project_ranked_candidates(engine),
             stop_loss_state=self._project_stop_loss_state(engine),
@@ -729,8 +683,23 @@ class PaperHost(PaperHostRecoveryMixin):
             push_text=push_text,
         )
 
+    def _net_instruction_orders(
+        self, frame: Optional[pd.DataFrame], positions: Mapping[str, Dict[str, Any]]
+    ) -> List[Order]:
+        orders = self._orders_from_instruction_frame(frame, positions) if frame is not None else []
+        if not orders:
+            return orders
+        netted = list(self.portfolio_merger.net_across_sleeves(orders))
+        if netted != orders:
+            raise PaperHostError(
+                "单袖 S6 返回序列发生变化，T3 只允许原序列直通；"
+                "跨袖净额化/改写归 P6.5，当日尚未提交"
+            )
+        return netted
+
     def _build_instructions(
-        self, engine: BacktestEngineML, corrected: str, corrected_ts: pd.Timestamp
+        self, engine: BacktestEngineML, corrected: str, corrected_ts: pd.Timestamp,
+        *, capital_delta: float = 0.0,
     ) -> Tuple[Optional[pd.DataFrame], Optional[str]]:
         """引擎当日 T0 产出 → T+1 指令帧（经 state_store 纯函数；既有 T+1 文件合并优先）。"""
         instructions_date = self._next_trade_date(corrected)
@@ -744,6 +713,8 @@ class PaperHost(PaperHostRecoveryMixin):
             if engine.portfolio_values
             else float(engine.current_capital)
         )
+        if capital_delta:
+            total_capital = max(0.0, total_capital + capital_delta)
         capital_fraction = 1.0
         if buy_plan and engine.stagger_tranches > 1:
             capital_fraction = engine._get_tranche_capital_fraction(
@@ -754,7 +725,9 @@ class PaperHost(PaperHostRecoveryMixin):
             if engine.pending_order_manager is not None
             else []
         )
-        existing = self.store.load_instructions_frame(instructions_date)
+        existing = _etf_sup.stock_instruction_frame(
+            self, self.store.load_instructions_frame(instructions_date)
+        )
         frame = build_instruction_frame(
             signal_date=corrected,
             buy_plan=buy_plan,
@@ -844,12 +817,9 @@ class PaperHost(PaperHostRecoveryMixin):
         """
         if not self._include_nav(day_trades):
             return None
-        initial = self.engine_kwargs.get("initial_capital")
-        if initial is None:
-            raise PaperHostError(
-                "engine_kwargs 缺 initial_capital（半提交恢复重建当日 nav 行需要），拒绝继续"
-            )
-        return self._build_nav_row(state.portfolio_values[-1], float(initial), corrected)
+        raw = self.store.load_engine_state_blob()
+        pv, initial = _etf_sup.nav_inputs_from_blob(self, raw, state)
+        return self._build_nav_row(pv, initial, corrected)
 
     def _project_trade_row(
         self, record: Dict[str, Any], *, validate_cost: bool = True
@@ -1005,7 +975,9 @@ class PaperHost(PaperHostRecoveryMixin):
     def _read_driven_day(self, requested: str, corrected: str, run_kind: str) -> PaperDayResult:
         """幂等读产物（不重复执行）：指令投影重构 Order + 当日成交行自 trades 读回。"""
         state = self.store.load_engine_state()
-        positions: Mapping[str, Dict[str, Any]] = state.positions if state is not None else {}
+        positions, nav_value = _etf_sup.readback_positions_and_nav(
+            self.store.load_engine_state_blob(), state
+        )
         instructions_date = self._next_trade_date(corrected)
         frame = (
             self.store.load_instructions_frame(instructions_date)
@@ -1018,11 +990,6 @@ class PaperHost(PaperHostRecoveryMixin):
             else []
         )
         fills = self._load_day_trade_rows(corrected)
-        nav_value = (
-            float(state.portfolio_values[-1]["portfolio_value"])
-            if state is not None and state.portfolio_values
-            else None
-        )
         push_text = self._format_push_text(
             corrected, instructions_date, frame, "already_run", fills
         )
@@ -1072,9 +1039,7 @@ class PaperHost(PaperHostRecoveryMixin):
 
         一致 ⇒ 正常提交（引擎已入账，不重复入账，D2）；不一致 ⇒ 拒绝（可修正 fills 后重试）。
         """
-        engine_fills = sorted(
-            self._fill_identity_from_record(record) for record in engine.trades[trade_start:]
-        )
+        engine_fills = _etf_sup.collect_engine_fill_identities(self, engine, trade_start)
         external_fills = sorted(self._fill_identity(item) for item in fills)
         if engine_fills != external_fills:
             raise PaperHostError(

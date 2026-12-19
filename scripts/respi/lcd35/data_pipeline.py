@@ -1,6 +1,22 @@
 from scripts.respi.lcd35._context import Optional, datetime, timedelta, np, pd
 from scripts.respi.lcd35.core import *  # noqa: F401,F403
 from scripts.respi.lcd35.charting import *  # noqa: F401,F403
+from scripts.respi.lcd35.etf_and_smb_support import (
+    build_published_marks_fallback_snapshot,
+    diagnose_missing_remote_config_or_account,
+    fetch_akshare_etf_quotes,
+    fetch_akshare_stock_quotes,
+    is_etf_code,
+    load_lcd_etf_name_map,
+    load_lcd_ranking_name_map,
+    load_lcd_summary_builder,
+    load_published_day_with_cache_retry,
+    merge_lcd_quote_frames,
+    set_last_holdings_diag_hint,
+    supplement_live_etf_quotes,
+    update_lcd_status_hint,
+)
+from scripts.respi.lcd35.market_quotes import _normalize_ts_code_key
 
 
 def _fetch_cycle_chart_data() -> Optional[dict]:
@@ -247,7 +263,7 @@ def _fetch_realtime_quotes_efinance(ts_codes: list[str]) -> Optional[pd.DataFram
         code = str(row.get(code_col, '')).strip()
         if code not in stock_codes:
             continue
-        ts_code = f"{code}.SH" if code.startswith('6') else f"{code}.SZ"
+        ts_code = _normalize_ts_code_key(code)
         time_text = str(row.get(time_col, now_time)) if time_col else now_time
         if " " in time_text:
             time_text = time_text.split(" ")[-1]
@@ -279,134 +295,10 @@ def _fetch_realtime_quotes_efinance(ts_codes: list[str]) -> Optional[pd.DataFram
 
 
 def _fetch_realtime_quotes_akshare(ts_codes: list[str]) -> Optional[pd.DataFrame]:
-    """使用 AKShare 获取持仓实时行情，返回统一字段 DataFrame。"""
-    if not ts_codes:
-        return None
-
-    stock_codes = _normalize_stock_codes(ts_codes)
-    if not stock_codes:
-        _trace_diag("AK快照跳过: 传入代码为空或均非股票代码")
-        return None
-
-    fetch_started_at = time.monotonic()
-    _trace_diag(f"AK快照开始: req_stocks={len(stock_codes)}")
-
-    try:
-        import akshare as ak  # type: ignore
-    except Exception:
-        _emit_diag_once(
-            "akshare_holdings_import_error",
-            "AKShare导入失败，无法作为实时快照回退来源",
-            stderr=False,
-        )
-        return None
-
-    getter_candidates: list[tuple[str, object]] = []
-    for getter_name in ("stock_zh_a_spot", "stock_zh_a_spot_em"):
-        getter = getattr(ak, getter_name, None)
-        if getter is not None:
-            getter_candidates.append((getter_name, getter))
-
-    if not getter_candidates:
-        _emit_diag_once(
-            "akshare_holdings_getter_missing",
-            "AKShare缺少 stock_zh_a_spot_em/stock_zh_a_spot，无法回退持仓快照",
-            stderr=False,
-        )
-        return None
-
-    df = None
-    for getter_name, getter in getter_candidates:
-        _trace_diag(f"AK快照尝试接口: {getter_name}")
-        if getter_name == "stock_zh_a_spot_em":
-            _emit_diag_once(
-                "akshare_holdings_spot_em_progress_hint",
-                "AKShare stock_zh_a_spot_em 为全市场分页抓取，进度条如 24/58 中的 58 表示总分页数",
-                stderr=False,
-            )
-        try:
-            with _fetch_network_context():
-                df = getter()
-        except Exception as exc:
-            _emit_diag(
-                "AK快照失败: "
-                f"api={getter_name}, {type(exc).__name__}: {exc} | "
-                f"proxy_bypass={_should_bypass_proxy_for_fetch()}"
-            )
-            df = None
-            continue
-
-        if df is None or df.empty:
-            _emit_diag(f"AK快照空返回: api={getter_name}")
-            df = None
-            continue
-
-        _trace_diag(f"AK快照接口命中: api={getter_name}, rows={len(df)}")
-        break
-
-    if df is None or df.empty:
-        _emit_diag_once(
-            "akshare_holdings_empty",
-            "AKShare持仓快照返回空数据，无法回退实时行情",
-            stderr=False,
-        )
-        return None
-
-    code_col = next((c for c in ('代码', 'symbol', 'ts_code', 'TS_CODE') if c in df.columns), None)
-    name_col = next((c for c in ('名称', 'name', 'NAME') if c in df.columns), None)
-    price_col = next((c for c in ('最新价', '现价', 'price', 'PRICE') if c in df.columns), None)
-    pre_close_col = next((c for c in ('昨收', '昨收价', 'pre_close', 'PRE_CLOSE') if c in df.columns), None)
-    pct_col = next((c for c in ('涨跌幅', 'pct_chg', 'PCT_CHG', '涨跌幅%') if c in df.columns), None)
-    time_col = next((c for c in ('时间', '更新时间', 'time', 'TIME') if c in df.columns), None)
-
-    if code_col is None or price_col is None:
-        _emit_diag_once(
-            "akshare_holdings_columns_missing",
-            f"AKShare持仓快照缺少关键列，当前列: {list(df.columns)}",
-            stderr=False,
-        )
-        return None
-
-    now_time = datetime.now().strftime("%H:%M:%S")
-    rows = []
-    unmatched_samples: list[str] = []
-    raw_code_samples: list[str] = []
-    for _, row in df.iterrows():
-        raw_code = str(row.get(code_col, '')).strip()
-        code = _extract_stock_code6(raw_code)
-        if raw_code and len(raw_code_samples) < 5:
-            raw_code_samples.append(raw_code)
-        if code not in stock_codes:
-            if raw_code and len(unmatched_samples) < 5:
-                unmatched_samples.append(f"{raw_code}->{code or '-'}")
-            continue
-        ts_code = _normalize_ts_code_key(code)
-        if not ts_code:
-            continue
-        rows.append(
-            {
-                'TS_CODE': ts_code,
-                'NAME': str(row.get(name_col, '')) if name_col else '',
-                'PRICE': row.get(price_col),
-                'PRE_CLOSE': row.get(pre_close_col) if pre_close_col else None,
-                'PCT_CHG': row.get(pct_col) if pct_col else None,
-                'TIME': str(row.get(time_col, now_time)) if time_col else now_time,
-            }
-        )
-
-    if not rows:
-        _emit_diag(
-            "AK快照为空: "
-            f"req_stocks={len(stock_codes)}，接口返回行命中0，可能是代码映射或接口返回口径变化 | "
-            f"code_col={code_col}, sample_raw_codes={raw_code_samples}, "
-            f"sample_unmatched={unmatched_samples}, sample_req={sorted(stock_codes)[:5]}"
-        )
-        return None
-    _trace_diag(
-        "AK快照成功: "
-        f"hit_rows={len(rows)}, cost={time.monotonic() - fetch_started_at:.2f}s"
-    )
-    return pd.DataFrame(rows)
+    """????????? AKShare ??? ETF ???"""
+    etfs = {str(code).split(".")[0] for code in ts_codes if is_etf_code(code)}
+    stocks = _normalize_stock_codes(ts_codes) - etfs
+    return merge_lcd_quote_frames(fetch_akshare_stock_quotes(stocks), fetch_akshare_etf_quotes(etfs))
 
 
 def _load_published_holdings() -> Optional[dict]:
@@ -422,7 +314,7 @@ def _load_published_holdings() -> Optional[dict]:
     authority = assert_complete_generation_at(paper_root, _smb_reader)
     config = paper_storage.load_config()
     if config is None and _smb_reader is not None:
-        _emit_diag("远端配置读取失败，保留上次快照")
+        diagnose_missing_remote_config_or_account(_smb_reader, "config")
         return None
     config = config or {}
 
@@ -433,29 +325,20 @@ def _load_published_holdings() -> Optional[dict]:
         initial_capital = 500000.0
 
     account_state = paper_storage.load_account_state()
-    if a20 and account_state is None:
-        _emit_diag("A2.0 等待首次已发布账户快照")
+    if account_state is None and (a20 or _smb_reader is not None):
+        diagnose_missing_remote_config_or_account(_smb_reader, "account", is_a20=a20)
         return None
-    if account_state is None:
-        if _smb_reader is not None:
-            _emit_diag("远端账户读取失败，保留上次快照，不视为空仓")
-            return None
-        positions = {}
+    positions = getattr(account_state, 'positions', {}) or {}
+    cash = _coerce_float(getattr(account_state, 'cash', initial_capital))
+    if cash is None:
         cash = initial_capital
-    else:
-        positions = getattr(account_state, 'positions', {}) or {}
-        cash = _coerce_float(getattr(account_state, 'cash', initial_capital))
-        if cash is None:
-            cash = initial_capital
 
     published = {}
     if a20:
-        from pathlib import Path
-        from src.lazybull.v2.hosts.paper.entrypoints import published_account_day
-
-        published = published_account_day(
-            Path(paper_root), _smb_reader, account_state.last_update, authority,
+        published = load_published_day_with_cache_retry(
+            paper_root, _smb_reader, account_state.last_update, authority,
         )
+    set_last_holdings_diag_hint("")
     annualized_return_func = partial(
         calculate_annualized_return,
         account_start_date=load_account_start_date(paper_storage, config),
@@ -488,7 +371,10 @@ def _fetch_realtime_holdings_snapshot() -> Optional[dict]:
 
     current_dt = datetime.now()
     if _should_prefer_daily_holdings_snapshot(current_dt):
-        preferred_snapshot = _build_post_close_daily_snapshot(snapshot, current_dt)
+        preferred_snapshot = (
+            _build_post_close_daily_snapshot(snapshot, current_dt)
+            or build_published_marks_fallback_snapshot(snapshot)
+        )
         if preferred_snapshot is not None:
             _set_cached_holdings_snapshot(preferred_snapshot)
             _trace_diag(
@@ -530,7 +416,9 @@ def _quote_holdings(snapshot: dict) -> dict:
         quote_source = 'A'
 
     if rt_df is None or rt_df.empty:
-        fallback_snapshot = _build_post_close_daily_snapshot(snapshot)
+        fallback_snapshot = (
+            _build_post_close_daily_snapshot(snapshot) or build_published_marks_fallback_snapshot(snapshot)
+        )
         if fallback_snapshot is not None:
             _set_cached_holdings_snapshot(fallback_snapshot)
             _trace_diag(
@@ -544,6 +432,8 @@ def _quote_holdings(snapshot: dict) -> dict:
         )
         return snapshot
 
+    if quote_source == 'E':
+        rt_df = supplement_live_etf_quotes(positions, rt_df)
     snapshot['quotes'] = _complete_live_position_quotes(snapshot, rt_df)
     snapshot['quote_source'] = quote_source
     index_pct_map = _extract_index_pct_map_from_quote_df(rt_df)
@@ -578,14 +468,7 @@ def _build_realtime_portfolio_summary(snapshot: Optional[dict]) -> Optional[dict
     if snapshot is None:
         return None
 
-    # paper_trade.py 在 scripts/ 目录，用 __file__ 推导绝对路径后插入 sys.path，
-    # 确保树莓派上无论从哪个工作目录运行都能正确找到该模块。
-    import sys
-    import pathlib as _pathlib
-    _scripts_dir = str(_pathlib.Path(__file__).parent.parent)
-    if _scripts_dir not in sys.path:
-        sys.path.insert(0, _scripts_dir)
-    from paper_trade import build_realtime_portfolio_summary_from_quotes
+    build_summary = load_lcd_summary_builder()
 
     cash = _coerce_float(snapshot.get('cash'))
     initial_capital = _coerce_float(snapshot.get('initial_capital'))
@@ -596,7 +479,7 @@ def _build_realtime_portfolio_summary(snapshot: Optional[dict]) -> Optional[dict
     if not callable(annualized_return_func):
         annualized_return_func = None
 
-    summary = build_realtime_portfolio_summary_from_quotes(
+    summary = build_summary(
         positions=snapshot.get('positions', {}),
         cash=cash,
         initial_capital=initial_capital,
@@ -615,7 +498,15 @@ def _build_realtime_portfolio_summary(snapshot: Optional[dict]) -> Optional[dict
 _stock_name_cache: Optional[dict[str, str]] = None
 
 
-def _get_stock_name_map() -> dict[str, str]:
+def _get_stock_name_map(*, include_etfs: bool = False) -> dict[str, str]:
+    """读取持仓简称。纯股票路径沿用原名称表与缓存。"""
+    stock_names = _get_stock_basic_name_map()
+    if include_etfs:
+        return {**load_lcd_etf_name_map(_read_display_reference), **stock_names}
+    return stock_names
+
+
+def _get_stock_basic_name_map() -> dict[str, str]:
     """从 stock_basic 构建 {6位代码: 股票名} 映射，仅加载一次。"""
     global _stock_name_cache
     if _stock_name_cache is not None:
@@ -651,7 +542,7 @@ def _build_stock_rankings(snapshot: Optional[dict]) -> Optional[list]:
         _emit_diag("排行构建跳过: 快照行情为空")
         return None
 
-    stock_names = _get_stock_name_map()
+    stock_names = load_lcd_ranking_name_map(_get_stock_name_map, positions)
     normalized_position_map: dict[str, object] = {}
     for pos_key, pos in positions.items():
         normalized_key = _normalize_ts_code_key(pos_key)
@@ -999,6 +890,7 @@ def _refresh_display_state(
                 _emit_diag("抓快照阶段异常，已跳过本轮实时面板刷新")
                 holdings_snapshot = None
 
+            update_lcd_status_hint(state)
             try:
                 with state.lock:
                     state.update_step = "算摘要"
@@ -1006,6 +898,7 @@ def _refresh_display_state(
                 if summary is not None:
                     with state.lock:
                         state.summary = summary
+                    update_lcd_status_hint(state, holdings_snapshot, summary_ready=True)
                     latest_update_time = _format_quote_update_time(summary) or datetime.now().strftime("%H:%M")
                     _trace_diag(
                         "摘要更新成功: "

@@ -382,6 +382,8 @@ python scripts/paper_trade.py real --ret-profit-only
 
 v2 价值袖默认使用 A2.0。批处理从原 WF 入口完成逐折训练、折外回测和最终模型拟合，默认模型截止日为 2026-10-31。新纸面账户位于 `data/paper_a20/`，起始现金 100 万元。[训练、发布和每日运行](docs/guide/v2_value_paper.md)
 
+`configs/paper_a20.yaml` 默认启用 `defensive_etf`，按 80% A2.0 股票、10% 十年国债 ETF、10% 黄金 ETF 分配初始本金。新建纯股票账户可将 `defensive_etf.enabled` 设为 `false`。[双桶配置与日更](docs/guide/v2_value_paper.md#防御-etf-子桶)
+
 纸面验证首日可在账户的 `runs/readiness_YYYYMMDD.json` 查看合资格股票数、入榜数及全空特征，在 `runs/t1_YYYYMMDD.json` 核对实际使用的模型、日终资产和次日指令数。
 
 ```powershell

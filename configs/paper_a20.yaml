@@ -21,3 +21,18 @@ position_management:
   position_sizing: half_kelly
   kelly_vol_window: 60
   kelly_max_leverage: 0.2
+defensive_etf:
+  enabled: true
+  stock_weight: 0.80
+  etf_weights:
+    511260.SH: 0.10
+    518880.SH: 0.10
+  rebalance_months:
+    - 1
+    - 7
+  rebalance_deadband: 0.01
+  stock_cash_buffer: 100.0
+  lot_size: 100
+  commission_rate: 0.0001954
+  min_commission: 5.0
+  slippage: 0.0005

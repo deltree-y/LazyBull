@@ -2,9 +2,33 @@
 
 from typing import Any
 
-from scripts.respi.lcd35._context import Optional, datetime, timedelta, np, pd
-from scripts.respi.lcd35.core import *  # noqa: F401,F403
-from scripts.respi.lcd35.charting import *  # noqa: F401,F403
+from scripts.respi.lcd35._context import Optional, datetime, np, pd, time, timedelta
+from scripts.respi.lcd35.charting import (
+    _emit_diag,
+    _emit_diag_once,
+    _normalize_cycle_price,
+    _sanitize_intraday_pct,
+)
+from scripts.respi.lcd35.core import (
+    A_SHARE_MORNING_OPEN,
+    CSI800_INDEX_CODE,
+    INTRADAY_INDEX_PCT_ABS_LIMIT,
+    INTRADAY_STOCK_PCT_ABS_LIMIT,
+    INTRADAY_WINDOW_END,
+    REALTIME_REFRESH_INTERVAL,
+    SHANGHAI_INDEX_CODE,
+    SHENZHEN_INDEX_CODE,
+    _coerce_float,
+    _fetch_network_context,
+    _get_cached_realtime_index_pcts,
+    _get_target_cycle_data_date,
+    _is_realtime_index_cache_stale,
+    _is_realtime_quote_window,
+    _is_trade_day,
+    _refresh_realtime_index_pcts_async,
+    _trace_diag,
+)
+from scripts.respi.lcd35.etf_and_smb_support import append_tushare_fund_daily, infer_cn_ts_code
 
 
 def _normalize_cycle_trade_date(date_value: object) -> Optional[str]:
@@ -52,25 +76,7 @@ def _normalize_stock_codes(ts_codes: list[str]) -> set[str]:
 
 def _normalize_ts_code_key(ts_code: object) -> str:
     """将代码归一化为大写 ts_code（如 600000.SH），用于持仓与快照匹配。"""
-    text = str(ts_code or '').strip().upper()
-    if not text:
-        return ''
-    if '.' in text:
-        code, suffix = text.split('.', 1)
-        code = code.strip()
-        suffix = suffix.strip()
-        if code and suffix:
-            return f"{code}.{suffix}"
-        return ''
-    if not text.isdigit():
-        return ''
-    if text.startswith('6'):
-        return f"{text}.SH"
-    if text.startswith(('0', '3')):
-        return f"{text}.SZ"
-    if text.startswith(('8', '4')):
-        return f"{text}.BJ"
-    return text
+    return infer_cn_ts_code(ts_code)
 
 
 def _extract_stock_code6(value: object) -> str:
@@ -219,7 +225,9 @@ def _fetch_daily_snapshot_from_tushare(
         with _fetch_network_context():
             client = TushareClient(verbose=False, official_https=True)
             daily = client.get_daily(trade_date=target_trade_date)
-            indices = _daily_index_changes(client, target_trade_date)
+            daily = append_tushare_fund_daily(client, daily, positions, target_trade_date)
+            if daily is not None and not daily.empty:
+                indices = _daily_index_changes(client, target_trade_date)
     except Exception as exc:
         _emit_diag(f"日线行情读取失败: {type(exc).__name__}: {exc}")
     if daily is None or daily.empty:
@@ -229,7 +237,9 @@ def _fetch_daily_snapshot_from_tushare(
     quotes = _daily_position_quotes(positions, daily, published, target_trade_date)
     if not quotes:
         return None
-    return {"quotes": pd.DataFrame(quotes), "index_pct_map": indices, "trade_date": target_trade_date}
+    return {
+        "quotes": pd.DataFrame(quotes), "index_pct_map": indices, "trade_date": target_trade_date,
+    }
 
 
 def _build_post_close_daily_snapshot(
@@ -265,6 +275,7 @@ def _build_post_close_daily_snapshot(
     merged_snapshot["quote_source"] = "D"
     merged_snapshot["current_date"] = str(fallback_payload.get("trade_date", target_trade_date))
     return merged_snapshot
+
 
 def _extract_pct_from_quote_row(row) -> Optional[float]:
     """从单条实时行情记录中提取当日涨跌幅。"""
