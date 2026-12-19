@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.211.93] - 2026-12-19
+
+- 纸面发布与默认读取统一使用 `data/paper`，模板改为 `configs/paper.yaml`，同步树莓派共享路径，模型和 LCD 展示去掉策略版本前缀。已有其他账户时阻止覆盖。
+- 部署模型采用 `stock_selection/value/<截止日>` 和 `value_model.json`，兼容读取历史训练收据。
+
 ## [0.211.92] - 2026-12-19
 
 - 修复树莓派未安装 LightGBM 时，LCD 读取纸面账户和周期净值均因导入训练模块失败而只显示框架的问题。LightGBM 在调用训练函数时加载。

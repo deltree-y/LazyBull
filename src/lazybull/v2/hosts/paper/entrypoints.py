@@ -42,16 +42,16 @@ def publish_value_model(registry: Path, data_root: Path) -> tuple[Path, Path]:
     from src.lazybull.v2.core.signal.ml_signal import MLSignal
 
     model = MLSignal.from_published(registry)
-    paper = data_root / "paper_a20"
+    paper = data_root / "paper"
     path = paper / "config.yaml"
     if paper.exists() and not path.exists() and any(paper.iterdir()):
         raise ValueError(f"已有账户资料但缺配置 {paper}")
     if path.exists() and load_paper_config(paper).get("value_sleeve_version") != "A2.0":
         raise ValueError(f"目标已有其他账户配置 {path}")
-    target = publish_registry(registry, data_root / "models/stock_selection/a20")
+    target = publish_registry(registry, data_root / "models/stock_selection/value")
     paper.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        cfg = yaml.safe_load((PROJECT_ROOT / "configs/paper_a20.yaml").read_text(encoding="utf-8"))
+        cfg = yaml.safe_load((PROJECT_ROOT / "configs/paper.yaml").read_text(encoding="utf-8"))
         cfg["extra"]["a20_model_asof"] = model.model_asof
         with TemporaryDirectory(dir=data_root) as temporary:
             staged = Path(temporary) / "config.yaml"

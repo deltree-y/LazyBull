@@ -26,7 +26,7 @@ from src.lazybull.v2.hosts.paper.state_store import PaperStateStore  # noqa: E40
 def test_bot_startup_shows_selected_paper_account(tmp_path, monkeypatch, capsys):
     from scripts import bot_service
 
-    root = tmp_path / "paper_a20"
+    root = tmp_path / "paper_custom"
     started = []
     client = SimpleNamespace(
         register_callback_handler=lambda *_: None, start_forever=lambda: started.append(True)

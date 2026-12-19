@@ -458,7 +458,7 @@ def format_host_model_info(host: PaperHost, *, models_dir: Optional[str] = None)
     if resolution.get("value_sleeve_version") == "A2.0":
         model = host.signal
         text = (
-            f"当前模型 A2.0 / maintenance / full，版本 {model.model_version}\n"
+            f"当前模型 价值袖 / maintenance / full，版本 {model.model_version}\n"
             f"训练截止日 {model.model_asof}，{len(model.feature_columns)} 个输入列\n"
             f"集成种子 42、61、82，前 20 名，半 Kelly，两批调仓\n"
             f"模型 SHA-256 {model.model_sha256}"
@@ -555,7 +555,7 @@ def _prepare_published_signal(
     flat: Mapping[str, Any], trading_config: TradingConfig, data_root: Optional[str]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     asof = flat["a20_model_asof"]
-    registry = Path(get_stock_selection_models_root(data_root)) / "a20" / asof
+    registry = Path(get_stock_selection_models_root(data_root)) / "value" / asof
     signal = MLSignal.from_published(
         registry, allow_all_empty_features=trading_config.allow_all_empty_features,
     )

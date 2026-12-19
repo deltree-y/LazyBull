@@ -43,7 +43,7 @@ from src.lazybull.v2.common.xgboost_compat import (
     suppress_xgboost_pickle_warning as _suppress_xgboost_pickle_warning,
 )
 
-MODEL_MANIFEST = "a20_model.json"
+MODEL_MANIFEST = "value_model.json"
 
 
 def model_file_digest(path: Path) -> str:
@@ -85,10 +85,21 @@ def _identity(registry: Path, version: int, asof: str) -> dict[str, Any]:
     }
 
 
+def _manifest_path(registry: Path) -> Path:
+    """历史批次沿用原收据，避免重试时绕过已有身份校验。"""
+    path = registry / MODEL_MANIFEST
+    previous = registry / "a20_model.json"
+    if previous.exists():
+        if path.exists():
+            raise ValueError(f"同一模型目录存在两份发布收据 {registry}")
+        return previous
+    return path
+
+
 def write_model_manifest(registry: Path, version: int, asof: str) -> Path:
     """训练已完成时固化发布收据；相同模型可重试，已有收据须一致。"""
     identity = _identity(registry, version, asof)
-    path = registry / MODEL_MANIFEST
+    path = _manifest_path(registry)
     if path.exists():
         if json.loads(path.read_text(encoding="utf-8")) != identity:
             raise ValueError(f"A2.0 发布收据已存在且内容不同 {path}")
@@ -109,7 +120,8 @@ def write_model_manifest(registry: Path, version: int, asof: str) -> Path:
 
 def verify_model_manifest(registry: Path) -> dict[str, Any]:
     """反序列化前校验注册元数据、有序特征及权重文件。"""
-    record = json.loads((registry / MODEL_MANIFEST).read_text(encoding="utf-8"))
+    path = _manifest_path(registry)
+    record = json.loads(path.read_text(encoding="utf-8"))
     if _identity(registry, record["version"], record["asof"]) != record:
         raise ValueError(f"模型发布收据或文件摘要不符 {registry}")
     return record

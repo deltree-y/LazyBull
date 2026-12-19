@@ -380,16 +380,16 @@ python scripts/paper_trade.py real
 python scripts/paper_trade.py real --ret-profit-only
 ```
 
-v2 价值袖默认使用 A2.0。批处理从原 WF 入口完成逐折训练、折外回测和最终模型拟合，默认模型截止日为 2026-10-31。新纸面账户位于 `data/paper_a20/`，起始现金 100 万元。[训练、发布和每日运行](docs/guide/v2_value_paper.md)
+v2 价值袖使用默认纸面账户。批处理从原 WF 入口完成逐折训练、折外回测和最终模型拟合，默认模型截止日为 2026-10-31。纸面账户统一位于 `data/paper/`，起始现金 100 万元。[训练、发布和每日运行](docs/guide/v2_value_paper.md)
 
-`configs/paper_a20.yaml` 默认启用 `defensive_etf`，按 80% A2.0 股票、10% 十年国债 ETF、10% 黄金 ETF 分配初始本金。新建纯股票账户可将 `defensive_etf.enabled` 设为 `false`。[双桶配置与日更](docs/guide/v2_value_paper.md#防御-etf-子桶)
+`configs/paper.yaml` 默认启用 `defensive_etf`，按 80% 股票、10% 十年国债 ETF、10% 黄金 ETF 分配初始本金。新建纯股票账户可将 `defensive_etf.enabled` 设为 `false`。[双桶配置与日更](docs/guide/v2_value_paper.md#防御-etf-子桶)
 
 纸面验证首日可在账户的 `runs/readiness_YYYYMMDD.json` 查看合资格股票数、入榜数及全空特征，在 `runs/t1_YYYYMMDD.json` 核对实际使用的模型、日终资产和次日指令数。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\batch\batch_v2_walk_forward.ps1
 python scripts/paper_trade.py publish-model --registry data/walk_forward/value_20261031/deploy/registry
-$env:LAZYBULL_PAPER_ROOT = (Resolve-Path .\data\paper_a20).Path
+$env:LAZYBULL_PAPER_ROOT = (Resolve-Path .\data\paper).Path
 python scripts/paper_trade.py model-info
 python scripts/bot_service.py
 ```
@@ -402,7 +402,7 @@ WF 终端日志只显示 INFO 及以上级别，每条日志显示时间和正�
 
 相同代码、数据和参数下，使用原批次号可续跑 WF。修复代码后重跑时，请用 `-BatchId` 指定新批次号，发布模型时选用该批次下的 `deploy/registry`。
 
-钉钉发送 `model` 可核对 Bot 当前账户路径、执行引擎和模型。容器使用 A2.0 时，将 Bot 服务的 `LAZYBULL_PAPER_ROOT` 设为容器内独立账户的绝对路径，例如 `/app/data/paper_a20`。Compose 服务在已有 `environment` 中添加该变量后，用 `docker compose up -d <Bot服务名>` 应用配置，再发 `model` 核对。
+钉钉发送 `model` 可核对 Bot 当前账户路径、执行引擎和模型。容器部署时，将 Bot 服务的 `LAZYBULL_PAPER_ROOT` 设为容器内账户的绝对路径，例如 `/app/data/paper`。Compose 服务在已有 `environment` 中添加该变量后，用 `docker compose up -d <Bot服务名>` 应用配置，再发 `model` 核对。
 
 首次运行 `paper_trade.py run` 时，程序会从 2005-01-04 起检查连续 MACD 所需的日线和复权因子分区，只回补缺少的分区。较早历史中，个股有报价但缺复权因子时保留空复权价，并按开市日历推进；最近 250 个开市日的行情准备另行核对证券覆盖。若在准备资料时中断，使用相同交易日期重试即可。`run --trade-date next` 表示上次处理日之后的下一个交易日（与钉钉 `trade next` 同义，CLI 与 Bot 共用同一解析），适合逐日推进；`reset-t0` 后无上次处理日时解析为今日起最近开市日。
 

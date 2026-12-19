@@ -119,7 +119,21 @@ def test_dingtalk_model_resolves_actual_account_after_publication(tmp_path, monk
     manifest = write_model_manifest(source, version, "20261031")
     weights = f"v{version}_model.joblib"
     digest = json.loads(manifest.read_text(encoding="utf8"))["files"][weights]
+    with pytest.raises(ValueError, match="其他账户"):
+        entrypoints.publish_value_model(source, data)
+    archived = data / "backup"
+    old_account.rename(archived)
+    old_account = archived
+    previous = manifest.rename(source / "a20_model.json")
+    assert write_model_manifest(source, version, "20261031") == previous
+    manifest.write_bytes(previous.read_bytes())
+    with pytest.raises(ValueError, match="两份发布收据"):
+        entrypoints.publish_value_model(source, data)
+    manifest.unlink()
     target, selected_config = entrypoints.publish_value_model(source, data)
+    assert selected_config == data / "paper/config.yaml"
+    assert target == data / "models/stock_selection/value/20261031"
+    assert (target / "value_model.json").is_file()
     monkeypatch.setattr("src.lazybull.PROJECT_ROOT", tmp_path)
     monkeypatch.chdir(source)
     replies, failures = [], []
@@ -130,13 +144,14 @@ def test_dingtalk_model_resolves_actual_account_after_publication(tmp_path, monk
     monkeypatch.setattr(handler, "_safe_reply", lambda text, incoming: failures.append(text))
     callback = SimpleNamespace(data={"msgtype": "text", "text": {"content": "model"}})
 
+    monkeypatch.setenv("LAZYBULL_PAPER_ROOT", str(old_account))
     handler.process(callback)
     assert all(s in replies[-1] for s in (str(old_account), old_engine, "20241231"))
-    monkeypatch.setenv("LAZYBULL_PAPER_ROOT", "market/paper_a20")
+    monkeypatch.delenv("LAZYBULL_PAPER_ROOT")
     handler.process(callback)
     assert len(replies) == 2 and not failures
     assert all(
-        s in replies[-1] for s in (str(selected_config.parent), "v2", "A2.0", "20261031", digest)
+        s in replies[-1] for s in (str(selected_config.parent), "v2", "价值袖", "20261031", digest)
     )
     (target / weights).write_bytes(b"damaged")
     handler.process(callback)
@@ -149,7 +164,7 @@ def test_bot_uses_a20_and_executes_next_day(account):
     first, second = _CALENDAR_STRS[:2]
     assert entrypoints.resolve_entry_engine() == "v2"
     text = entrypoints.format_v2_model_info()
-    assert "A2.0" in text and FakeModel.model_asof in text and FakeModel.model_sha256 in text
+    assert "价值袖" in text and FakeModel.model_asof in text and FakeModel.model_sha256 in text
     receipt, corrected = bot_service.execute_trade(first)
     assert corrected == first and first in receipt
     store = PaperStateStore(root_path=str(root))

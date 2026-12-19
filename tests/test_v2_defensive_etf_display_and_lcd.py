@@ -117,7 +117,7 @@ def test_model_overview_etf_switch() -> None:
         defensive_etf_config=DefensiveEtfConfig(),
     )
     baseline = (
-        "当前模型 A2.0 / maintenance / full，版本 4\n"
+        "当前模型 价值袖 / maintenance / full，版本 4\n"
         "训练截止日 20261031，1 个输入列\n"
         "集成种子 42、61、82，前 20 名，半 Kelly，两批调仓\n"
         "模型 SHA-256 abc"
@@ -229,7 +229,7 @@ def test_lcd_smb_authentication_fresh_account_and_cache_retry(
     previous = {"positions": {}, "cash": CAPITAL, "initial_capital": CAPITAL}
     lcd._set_cached_holdings_snapshot(previous)
     assert lcd._fetch_realtime_holdings_snapshot() is None
-    assert lcd.get_last_holdings_diag_hint() == "A2.0待首日交易发布"
+    assert lcd.get_last_holdings_diag_hint() == "账户待首日交易发布"
     assert lcd._get_cached_holdings_snapshot()["cash"] == CAPITAL
 
     cache_clears = []

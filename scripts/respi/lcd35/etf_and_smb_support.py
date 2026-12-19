@@ -110,7 +110,7 @@ def _remote_account_diagnostic(smb_reader: SMBFileReader, is_a20: bool) -> str:
     try:
         smb_reader._read_file_raw("state/account.json")
     except FileNotFoundError:
-        return "A2.0待首日交易发布" if is_a20 else "账户待首日交易(无account.json)"
+        return "账户待首日交易发布" if is_a20 else "账户待首日交易(无account.json)"
     except ConnectionError:
         return "SMB读取持仓失败(保留旧值)"
     except OSError as exc:
@@ -130,9 +130,9 @@ def diagnose_missing_remote_config_or_account(
         else:
             msg = _remote_account_diagnostic(smb_reader, is_a20)
     elif smb_reader is None and is_a20:
-        msg = "A2.0待首日交易发布"
+        msg = "账户待首日交易发布"
     else:
-        msg = "A2.0待首日发布" if is_a20 else "远端账户读取失败"
+        msg = "账户待首日发布" if is_a20 else "远端账户读取失败"
     set_last_holdings_diag_hint(msg)
     _emit_diag(f"LCD账户诊断[{stage}]: {msg}")
     return msg
