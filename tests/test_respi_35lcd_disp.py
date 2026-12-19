@@ -107,7 +107,12 @@ def _check_cold_start(directory: str) -> None:
     lcd._get_target_cycle_data_date = lambda *args, **kwargs: days[-1]
     lcd._should_prefer_daily_holdings_snapshot = lambda now: True
     lcd._build_post_close_daily_snapshot = lambda *args: None
-    lcd._get_shenwan_levels_mapping = lambda: {code: ("银行", "银行", "银行")}
+
+    def account_industries(day):
+        assert day == days[-1]
+        return {code: ("银行", "银行", "银行")}
+
+    lcd._get_shenwan_levels_mapping = account_industries
     lcd._get_stock_name_map = lambda: {"000001": "股票甲"}
     lcd._calc_rebalance_status = lambda: (None, None)
     lcd._build_intraday_chart = lambda *args: None

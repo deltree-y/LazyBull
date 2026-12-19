@@ -357,7 +357,9 @@ def _patch_stock_value_day_pipeline(
         call_counter["event"] += 1
         return 0
 
-    def fake_sync_industry(r: Path, client: Any) -> Dict[str, Any]:
+    def fake_sync_industry(
+        r: Path, client: Any, *, day: str, sessions: list[str]
+    ) -> Dict[str, Any]:
         call_counter["industry"] += 1
         return {"industry_events": 0, "tls_verified": True, "industry_codes": 0}
 

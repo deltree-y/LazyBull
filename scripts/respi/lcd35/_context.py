@@ -72,6 +72,14 @@ else:
     print("[LCD35] 未配置 paper_remote，使用本地 paper 数据")
 
 
+def _read_account_industry(day: str) -> Optional[pd.DataFrame]:
+    from scripts.respi.lcd35.industry_reference import read_projection
+
+    if _smb_reader is not None and _reference_reader is None:
+        raise ConnectionError("远端账户没有同根申万展示通道")
+    return read_projection(Path(get_data_root()), _reference_reader, day.replace("-", ""))
+
+
 def _read_display_reference(
     relative_path: str, loader_method: Optional[str] = None,
 ) -> Optional[pd.DataFrame]:

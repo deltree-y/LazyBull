@@ -6,7 +6,7 @@
 import json
 import math
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 import pandas as pd
 from loguru import logger
@@ -555,9 +555,9 @@ def _ensure_value_history(
 
 def _write_value_receipt(receipt: Path, details: Dict[str, Any]) -> None:
     """以临时文件原子替换写入当日资料回执。"""
-    temporary = receipt.with_suffix(".tmp")
-    temporary.write_text(json.dumps(details, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(receipt)
+    from .sw_store import atomic_write
+
+    atomic_write(receipt, json.dumps(details, ensure_ascii=False).encode("utf-8"))
 
 
 def _prev_trade_day(calendar: Sequence[str], day: str) -> Optional[str]:
@@ -620,6 +620,8 @@ def _check_or_patch_value_receipt(
     from src.lazybull.data.market_history import market_calendar
     from src.lazybull.data.structured_sync import EVENT_APIS, daily_identities
 
+    from .sw_views import industry_receipt, validate_receipt
+
     data = json.loads(receipt.read_bytes())
     if (
         data["day"] != day
@@ -627,6 +629,9 @@ def _check_or_patch_value_receipt(
         or data["daily_identities"] != daily_identities(root, day)
     ):
         raise ValueError(f"当日资料回执损坏 {receipt}")
+    industry = industry_receipt(data, day)
+    if industry is not None:
+        validate_receipt(root, day, industry)
     if not codes:
         return receipt
     prev_day = _prev_trade_day(market_calendar(root), day)
@@ -644,12 +649,54 @@ def _check_or_patch_value_receipt(
     return receipt
 
 
+def _retry_degraded_industry(
+    root: Path, receipt: Path, day: str, client: TushareClient | None,
+    clock: Callable[[], pd.Timestamp] | None,
+) -> None:
+    from .market_history import market_calendar
+    from .structured_sync import sync_industry
+    from .sw_views import industry_receipt
+
+    industry = industry_receipt(json.loads(receipt.read_bytes()), day)
+    if industry is not None and industry["status"] == "degraded":
+        options = {"now": clock} if clock is not None else {}
+        sync_industry(root, client, day=day, sessions=market_calendar(root),
+                      observation_only=True, **options)
+
+
+def _prepare_value_base(root: Path, day: str, industry: dict) -> None:
+    from src.lazybull.v2.store.panel_builder import build_value_base
+
+    from .sw_store import reference
+    from .sw_views import check_frozen_features, resolve_view
+
+    pinned = industry.get("view_ref")
+    view = resolve_view(root, day, pinned=pinned) if pinned else None
+    allow_infer = industry.get("status") in {"success", "degraded"}
+    replace_infer = view is not None and check_frozen_features(root, view, allow_infer=allow_infer)
+    existing = any(
+        (root / "features" / group / f"{day}.parquet").is_file()
+        for group in ("cs_infer", "cs_train")
+    )
+    if existing and not replace_infer:
+        return
+    if view is None or not view.changed:
+        build_value_base(root, day)
+        return
+    options = {"replace_infer": True} if replace_infer else {}
+    path = build_value_base(root, day, industry_view=view, **options)
+    if path is not None:
+        relative = path.relative_to(root).as_posix()
+        industry["base_feature_ref"] = reference(relative, path.read_bytes())
+
+
 def ensure_value_day(
     data_root: Path,
     day: str,
     client: Optional[TushareClient] = None,
     *,
     etf_codes: Sequence[str] = (),
+    industry_now: Callable[[], pd.Timestamp] | None = None,
 ) -> Path:
     """Bot 和数据协调器共用日更入口；完成结构化来源更新后发布该日资料回执。"""
     from src.lazybull.data.market_history import market_calendar
@@ -662,8 +709,8 @@ def ensure_value_day(
         sync_industry,
         sync_statement_releases,
     )
+    from src.lazybull.data.sw_snapshot import SwDailyClient
     from src.lazybull.v2.common.types import TradeDate
-    from src.lazybull.v2.store.panel_builder import build_value_base
     from src.lazybull.v2.store.write_lock import _WriteLock
 
     TradeDate.from_str(day)
@@ -674,10 +721,12 @@ def ensure_value_day(
     receipt = folder / f"{day}.json"
     with _WriteLock(folder / ".write.lock"):
         if receipt.is_file():
-            return _check_or_patch_value_receipt(root, receipt, day, client, codes)
+            result = _check_or_patch_value_receipt(root, receipt, day, client, codes)
+            _retry_degraded_industry(root, receipt, day, client, industry_now)
+            return result
         storage = Storage(root_path=str(root))
         if client is None:
-            client = TushareClient(official_https=True)
+            client = SwDailyClient(official_https=True)
         extend_calendar(storage, client, day)
         calendar = market_calendar(root)
         if day not in calendar:
@@ -695,12 +744,9 @@ def ensure_value_day(
                 counts[family] += new
             if first <= day:
                 storage.save_sync_watermark(family, day)
-        industry = sync_industry(root, client)
-        if not any(
-            (storage.features_path / group / f"{day}.parquet").is_file()
-            for group in ("cs_infer", "cs_train")
-        ):
-            build_value_base(root, day)
+        clock = {"now": industry_now} if industry_now is not None else {}
+        industry = sync_industry(root, client, day=day, sessions=calendar, **clock)
+        _prepare_value_base(root, day, industry)
         details: Dict[str, Any] = {
             "day": day,
             "daily": market,

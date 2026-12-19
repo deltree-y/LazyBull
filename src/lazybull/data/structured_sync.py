@@ -11,8 +11,6 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from loguru import logger
 
-from src.lazybull.data.sw_industry_pit import build_code_table, fetch_history_raw
-
 from .fund_market_sync import etf_partition_identities, sync_etf_market  # noqa: F401
 from .market_history import align_adjusted_prices, day_path
 
@@ -299,39 +297,13 @@ def sync_statement_releases(
     return total, late_count
 
 
-def sync_industry(root: Path, client: Any) -> dict[str, int | bool]:
-    raw_path = root / "raw/sw_industry_history.parquet"
-    incoming = fetch_history_raw()
-    old = pd.read_parquet(raw_path)
-    keys = ["code6", "in_date"]
-    if not set(old[keys].itertuples(index=False, name=None)) <= set(
-        incoming[keys].itertuples(index=False, name=None)
-    ):
-        raise ValueError("申万新版撤回了已有的生效区间，需要核实撤回维护时刻")
-    event_count = append_versions(raw_path, incoming, pq.read_schema(raw_path))
-    code_path = root / "clean/sw_industry_code_table.parquet"
-    schema = pq.read_schema(code_path)
-    groups = [
-        client._query_with_pagination(
-            "index_classify", fields=schema.names, page_limit=3000, src=src, level=level
-        )
-        for src in ("SW2014", "SW2021")
-        for level in ("L1", "L2", "L3")
-    ]
-    if any(group.empty for group in groups):
-        raise ValueError("申万正式行业码表缺少版本或层级")
-    received = pd.concat(groups, ignore_index=True).drop_duplicates()
-    if received.duplicated(["src", "industry_code", "level"]).any():
-        raise ValueError("同批次申万码表含冲突的名称或指数映射")
-    codes = build_code_table(groups)
-    combined = pd.concat([pd.read_parquet(code_path), codes]).drop_duplicates()
-    if combined.duplicated(["src", "industry_code", "level"]).any():
-        raise ValueError("申万码表中已有行业出现无生效日期的更名或改码，需要核实版本")
-    return {
-        "industry_events": event_count,
-        "tls_verified": bool(incoming.attrs["tls_verified"]),
-        "industry_codes": append_versions(code_path, codes, schema),
-    }
+def sync_industry(
+    root: Path, client: Any, *, day: str, sessions: list[str], **options: Any
+) -> dict:
+    """在原日更锁内接续 TuShare 正式观察。"""
+    from .sw_sync import sync_day
+
+    return sync_day(root, client, day=day, sessions=sessions, **options)
 
 
 def event_start(storage: Any, family: str, day: str) -> str:

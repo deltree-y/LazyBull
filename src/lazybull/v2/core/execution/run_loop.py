@@ -85,6 +85,7 @@ class BacktestRunLoopMixin:
         price_data: pd.DataFrame,
         *,
         trading_dates_full: Optional[List[pd.Timestamp]] = None,
+        industry_by_day: Optional[Dict[pd.Timestamp, tuple[Dict[str, str], Dict[str, str]]]] = None,
     ) -> pd.DataFrame:
         """按窗口首日锚定排期并返回净值，完整日历用于 T+1 与到期日解析。"""
         logger.info(f"开始回测: {start_date.date()} 至 {end_date.date()}")
@@ -130,7 +131,10 @@ class BacktestRunLoopMixin:
             # 这样门控连续阻断的空仓期不会推进 cycle_day
             self._cycle_anchor_idx = 0
             for date in trading_dates:
-                self.run_step(date, step_calendar, price_data)
+                if industry_by_day is None:
+                    self.run_step(date, step_calendar, price_data)
+                else:
+                    self.run_step(date, step_calendar, price_data, industries=industry_by_day[date])
         finally:
             self._deferred_day_logs = []
 
@@ -156,6 +160,8 @@ class BacktestRunLoopMixin:
         date: pd.Timestamp,
         trading_dates_full: List[pd.Timestamp],
         price_data: pd.DataFrame,
+        *,
+        industries: Optional[tuple[Dict[str, str], Dict[str, str]]] = None,
     ) -> None:
         """按宿主注入的执行日历推进一日。
 
@@ -182,6 +188,8 @@ class BacktestRunLoopMixin:
         )
         try:
             with logger.contextualize(_defer_emit=True):
+                if industries is not None:
+                    self.industry_mapping = industries[0]
                 etf_coord = getattr(self, "_defensive_etf_coordinator", None)
                 if etf_coord is not None:
                     etf_coord.on_day_start(date, trading_dates_full, date_to_idx)
@@ -193,6 +201,9 @@ class BacktestRunLoopMixin:
                 if self.stop_loss_monitor:
                     self._check_stop_loss(date, trading_dates_full, date_to_idx)
 
+                # 收盘信号和收盘买入共用 T 视图，延迟单沿用开盘前的视图。
+                if industries is not None:
+                    self.industry_mapping = industries[1]
                 # 判断是否为信号生成日
                 cycle_day = self._run_signal_day(
                     idx, date, cycle_day, signal_dates, trading_dates_full,

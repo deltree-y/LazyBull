@@ -47,7 +47,7 @@ sys.path.insert(0, str(project_root))
 sys.path.insert(0, str(scripts_dir))
 
 # ---------- 项目日志 ----------
-from scripts.respi.lcd35._context import _read_display_reference
+from scripts.respi.lcd35._context import _read_account_industry, _read_display_reference
 from src.lazybull.common.data_network import (  # noqa: E402
     bypass_sdk_proxy,
     configure_direct_session,
@@ -874,9 +874,14 @@ def _get_chart_panel_cycle_state(now_ts: Optional[float] = None) -> tuple[str, f
     return "industry", elapsed, CHART_PAGE_INDUSTRY_SECONDS
 
 
-def _get_shenwan_industry_mapping() -> dict[str, str]:
+def _get_shenwan_industry_mapping(day: str | None = None) -> dict[str, str]:
     """按配置的申万主口径获取 ts_code -> 行业名称映射（带进程内缓存）。"""
     shenwan_level = get_shenwan_level()
+    if day:
+        names = _account_levels(day)
+        if names is not None:
+            pos = {"l1": 0, "l2": 1, "l3": 2}.get(shenwan_level, 1)
+            return {code: values[pos] or "未知行业" for code, values in names.items()}
 
     with _industry_mapping_cache_lock:
         cached_mapping = _industry_mapping_cache.get(shenwan_level)
@@ -884,7 +889,9 @@ def _get_shenwan_industry_mapping() -> dict[str, str]:
         return cached_mapping
 
     try:
-        shenwan_industry = _read_display_reference("raw/shenwan_industry.parquet", "load_shenwan_industry")
+        shenwan_industry = _read_display_reference(
+            "raw/shenwan_industry.parquet", "load_shenwan_industry"
+        )
         if shenwan_industry is None or shenwan_industry.empty:
             mapping: dict[str, str] = {}
         else:
@@ -911,17 +918,34 @@ def _industry_name_color(contribution_pnl: float) -> tuple[int, int, int]:
     return COLOR_NEUTRAL
 
 
-def _get_shenwan_levels_mapping() -> dict[str, tuple[str, str, str]]:
+def _account_levels(day: str) -> dict[str, tuple[str, str, str]] | None:
+    from scripts.respi.lcd35.industry_reference import names_by_level
+
+    try:
+        frame = _read_account_industry(day)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"[LCD35] 申万行业 {day} 不可用: {exc}")
+        return {}
+    return names_by_level(frame) if frame is not None else None
+
+
+def _get_shenwan_levels_mapping(day: str | None = None) -> dict[str, tuple[str, str, str]]:
     """获取 ts_code 到申万 L1/L2/L3 名称的映射（缓存）。"""
     global _industry_levels_cache
 
+    if day:
+        names = _account_levels(day)
+        if names is not None:
+            return names
     with _industry_levels_cache_lock:
         if _industry_levels_cache is not None:
             return _industry_levels_cache
 
     result: dict[str, tuple[str, str, str]] = {}
     try:
-        shenwan_industry = _read_display_reference("raw/shenwan_industry.parquet", "load_shenwan_industry")
+        shenwan_industry = _read_display_reference(
+            "raw/shenwan_industry.parquet", "load_shenwan_industry"
+        )
         if shenwan_industry is not None and not shenwan_industry.empty:
             for _, row in shenwan_industry.iterrows():
                 ts_code = str(row.get('ts_code', '')).strip()

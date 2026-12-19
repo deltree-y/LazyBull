@@ -14,6 +14,7 @@ from src.lazybull.v2.common.freshness import EVENT_FRESHNESS_TO_VALUE_COLUMNS
 
 from ...data.market_history import MarketSources, day_path, market_calendar
 from ...data.prelabel_history import historical_rows
+from ...data.sw_views import anchored_feature, check_frozen_features, native_view
 from ...factors.fundamental import FinancialSources
 from ...universe.base import IndustryUniverse
 from ..neutralization import project_finance
@@ -65,6 +66,10 @@ def _baseline_fields(
     train = root / "features/cs_train" / f"{day}.parquet"
     infer = root / "features/cs_infer" / f"{day}.parquet"
     paths = [path for path in (train, infer) if path.is_file()]
+    if paths and (view := native_view(root, day)) is not None and view.changed:
+        anchor = anchored_feature(root, day)
+        if check_frozen_features(root, view, allow_infer=anchor is not None):
+            paths = [anchor if path == infer else path for path in paths]
     blocks = [_read_fields(path, day, columns) for path in paths]
     if not blocks:
         blocks.append(_raw_fields(root, day, columns))
@@ -111,14 +116,15 @@ class ValueSectionMixin:
         self._value_root = root
 
     def build_value_inputs(
-        self, data_root: Path | str, day: str, columns: Sequence[str], *, include_ineligible: bool = False
+        self, data_root: Path | str, day: str, columns: Sequence[str], *,
+        include_ineligible: bool = False,
     ) -> pd.DataFrame:
         """返回未衰减日截面；训练用完整行域，交易端显式取 eligible。"""
         root = Path(data_root)
         day = pd.Timestamp(day).strftime("%Y%m%d")
         if not day_path(root, "clean/daily", day).is_file():
             raise FileNotFoundError(f"缺 {day} 清洗行情分区 {root / 'clean/daily'}")
-        if getattr(self, "_value_root", None) != root:
+        if getattr(self, "_value_root", None) != root or day not in self._prices.positions:
             self._bind_value_sources(root)
         if day not in self._prices.positions:
             raise ValueError(f"A2.0 非 SSE 开市日 {day}")

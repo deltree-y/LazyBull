@@ -48,6 +48,9 @@ from src.lazybull.data.sw_industry_pit import (  # noqa: E402
     normalize_history,
 )
 
+from src.lazybull.data.sw_store import READY, takeover_exists  # noqa: E402
+from src.lazybull.v2.store.write_lock import _WriteLock  # noqa: E402
+
 LEVELS = ("L1", "L2", "L3")
 DEFAULT_COVERAGE_DATES = "20120629,20150701,20200701,20240701,20260701"
 RAW_ARCHIVE = "sw_industry_history"
@@ -175,8 +178,15 @@ def main() -> int:
 
     setup_logger()
     storage = Storage()
-    stamp = datetime.now().strftime("%Y%m%d")
+    root = storage.raw_path.parent
+    with _WriteLock(root / READY / ".write.lock"):
+        if takeover_exists(root):
+            raise ValueError(f"申万归档已由 TuShare 接管，冻结原件禁止下载或覆盖 {root}")
+        return _download_history(storage, args)
 
+
+def _download_history(storage: Storage, args: argparse.Namespace) -> int:
+    stamp = datetime.now().strftime("%Y%m%d")
     raw = fetch_history_raw()
     tls_verified = bool(raw.attrs.get("tls_verified", True))
     logger.info(f"申万历史分类原始行数 {len(raw)}（TLS 校验={tls_verified}）")

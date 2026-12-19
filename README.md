@@ -1823,6 +1823,40 @@ LazyBull/
 
 ---
 
+### 申万行业接续研究核验
+
+从项目根目录运行。每次冻结或实取使用新的 `run_id`，复算指定已有证据编号。
+
+```powershell
+python -B -m scripts.v2_p7.e4a_sw_probe --run-id e4a_20261219_offline
+python -B -m scripts.v2_p7.e4a_sw_probe --run-id e4a_20261219_r1 --fetch-live
+python -B -m scripts.v2_p7.e4a_sw_probe --run-id e4a_20261219_r1 --replay
+```
+
+默认运行冻结本地只读输入。实取经正式 TuShare HTTPS 接口分页采集当前申万成分，证据写入
+`data/reports/v2_e4a_sw_transition_20261219/<run_id>/`，复算先校验清单，再从封存副本重算，
+输出位于 `temp/`。结论及生产读侧盘点见 [E4-A 核验报告](docs/reports/v2_e4a_sw_transition_20261219.md)。
+
+### A2.0 申万行业日更
+
+首次日更前保留 `data/raw/sw_industry_history.parquet` 和
+`data/clean/sw_industry_code_table.parquet` 两份已核验历史原件。正常的 Bot 交易入口与
+协调器 `value_day` 阶段会自动冻结原件并通过 TuShare 更新，日常无需手工下载行业表。
+看 `data/features/value_daily_ready/<YYYYMMDD>.json` 的 `industry` 检查行业可见摘要、
+最新成功观察时间和降级状态。备份、异常判读与恢复步骤见 [A2.0 纸面交易指南](docs/guide/v2_value_paper.md#申万行业日更与恢复)。
+
+定点补验入口固定引用 `e4a_20261219_r3`，按 2026 年 12 月 18 日和 21 日读取本地清洗行情。
+行情缺失时仍可封存 TuShare 上市状态并生成逐股台账。已有上市状态可用于新的离线补验批次。
+
+```powershell
+python -B -m scripts.v2_p7.e4a_sw_followup --parent e4a_20261219_r3 --run-id e4a_r3_check_fresh --fetch-status
+python -B -m scripts.v2_p7.e4a_sw_followup --replay e4a_r3_check_fresh
+python -B -m scripts.v2_p7.e4a_sw_followup --parent e4a_20261219_r3 --run-id e4a_r3_check_next --status-from e4a_r3_check_fresh
+```
+
+复算一致性查阅运行日志，补验判定及缺口查阅该批次的 `verdict.json`。
+参见 [E4-A r3 定点补验报告](docs/reports/v2_e4a_sw_followup_20261219.md)。
+
 ## 📚 文档
 
 - [数据契约](docs/data/data_contract.md): 各数据层的字段规范与主键约定

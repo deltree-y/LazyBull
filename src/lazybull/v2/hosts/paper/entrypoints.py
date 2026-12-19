@@ -285,6 +285,26 @@ def _load_industries(data_root: Path, trade_date: str) -> tuple[Dict[str, str], 
     """
     level = get_shenwan_level()
     label = _SHENWAN_LEVEL_LABELS.get(level, "申万二级")
+    from src.lazybull.data.sw_views import pinned_display
+
+    stamp = trade_date.replace("-", "")
+    try:
+        projection = pinned_display(data_root, stamp)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        logger.warning(f"v2 持仓展示申万 {stamp} 不可用: {exc}")
+        label = f"{label}（不可用）"
+        projection = pd.DataFrame(columns=["ts_code", f"{level}_name"])
+    if projection is not None:
+        industries = _collect_names(projection, f"{level}_name")
+    else:
+        industries = _legacy_industries(data_root, stamp, level)
+    etf_names = load_etf_names(data_root)
+    for code in etf_names.keys() - industries.keys():
+        industries[code] = _etf_category_label(code, etf_names) or "场内ETF"
+    return industries, label
+
+
+def _legacy_industries(data_root: Path, day: str, level: str) -> Dict[str, str]:
     column = f"sw_{level}"
     path = data_root / "raw" / "shenwan_industry.parquet"
     industries: Dict[str, str] = {}
@@ -296,11 +316,8 @@ def _load_industries(data_root: Path, trade_date: str) -> tuple[Dict[str, str], 
             logger.warning(f"申万行业快照缺少 {column} 列，行业列降级为 -: {path}")
         else:
             industries = _collect_names(frame, column)
-    industries.update(_load_pit_industries(data_root, trade_date.replace("-", ""), level))
-    etf_names = load_etf_names(data_root)
-    for code in etf_names.keys() - industries.keys():
-        industries[code] = _etf_category_label(code, etf_names) or "场内ETF"
-    return industries, label
+    industries.update(_load_pit_industries(data_root, day, level))
+    return industries
 
 
 def format_v2_positions(
@@ -327,7 +344,7 @@ def format_v2_positions(
             initial_capital=float(config.get("initial_capital") or 0.0),
             start_date=load_account_start_date(store, config),
         )
-    industries, industry_label = _load_industries(root, day)
+    industries, industry_label = _load_industries(root, account.last_update or day)
     for code in account.positions.keys() - industries.keys():
         if category := _etf_category_label(code, {}):
             name = stock_names.get(code, "")

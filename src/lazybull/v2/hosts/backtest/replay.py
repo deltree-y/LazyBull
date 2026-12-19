@@ -588,6 +588,39 @@ def _compute_replay_metrics(
     return metrics
 
 
+def _replay_industry_reader(
+    root: Path, trade_dates: list, source: str, limit: int | None,
+    legacy: Callable[[], pd.DataFrame | None] | None,
+) -> tuple[Callable[[], pd.DataFrame | None] | None, dict | None]:
+    from src.lazybull.data.market_history import market_calendar
+    from src.lazybull.data.sw_store import takeover_exists
+    from src.lazybull.data.sw_views import resolve_view
+    from src.lazybull.v2.core.decision.industry_constraint import load_industry_mapping
+
+    if not limit or source != "value" or not trade_dates or not takeover_exists(root):
+        return (legacy if limit is not None else None), None
+    sessions = market_calendar(root)
+    predecessors = dict(zip(sessions[1:], sessions))
+    mappings = {}
+    by_day = {}
+    initial_frame = None
+    for value in trade_dates:
+        date = pd.Timestamp(value)
+        stamp = date.strftime("%Y%m%d")
+        previous = predecessors.get(stamp)
+        if previous is not None and previous not in mappings:
+            frame = resolve_view(root, previous).industry_frame()
+            mappings[previous] = load_industry_mapping(frame)
+            if initial_frame is None:
+                initial_frame = frame
+        frame = resolve_view(root, stamp).industry_frame()
+        mappings[stamp] = load_industry_mapping(frame)
+        if initial_frame is None:
+            initial_frame = frame.iloc[:0]
+        by_day[date] = mappings.get(previous, {}), mappings[stamp]
+    return lambda: initial_frame, by_day
+
+
 def _run_replay_engine_and_collect(
     engine: Any,
     bt_start: str,
@@ -597,16 +630,19 @@ def _run_replay_engine_and_collect(
     bt_top_n: int,
     split_num: Optional[int],
     require_nav: bool = False,
+    industry_by_day: dict | None = None,
 ) -> Dict:
     """引擎运行 + 指标与下划线键产物挂载(P3-T3 提取自 run_oos_backtest 尾段,逐字)。
 
     返回空 dict = 旧侧「净值曲线为空跳过」早退触发条件。
     """
+    industry_options = {"industry_by_day": industry_by_day} if industry_by_day is not None else {}
     nav_curve = engine.run(
         start_date=pd.Timestamp(bt_start),
         end_date=pd.Timestamp(bt_end),
         trading_dates=[pd.Timestamp(date) for date in trade_dates],
         price_data=price_data,
+        **industry_options,
     )
     if nav_curve is None or nav_curve.empty or "nav" not in nav_curve.columns:
         if require_nav:
@@ -792,23 +828,18 @@ def run_oos_backtest(
         initial_capital,
     )
 
+    industry_reader, industry_by_day = _replay_industry_reader(
+        Path(data_root), trade_dates, feature_source, bt_max_per_industry,
+        loader.load_shenwan_industry if bt_max_per_industry is not None else None,
+    )
     engine = _assemble_replay_engine(
-        effective_config,
-        stock_basic,
-        stock_domain,
-        data_root,
-        persistent_signal,
-        features_by_date,
-        storage,
-        initial_capital,
-        bt_sell_timing,
-        bt_exclude_st,
-        bt_min_list_days,
-        merger_mode=merger_mode,
-        industry_reader=(loader.load_shenwan_industry if bt_max_per_industry is not None else None),
+        effective_config, stock_basic, stock_domain, data_root, persistent_signal,
+        features_by_date, storage, initial_capital, bt_sell_timing, bt_exclude_st, bt_min_list_days,
+        merger_mode=merger_mode, industry_reader=industry_reader,
     )
 
     return _run_replay_engine_and_collect(
         engine, bt_start, bt_end, trade_dates, price_data, bt_top_n, split_num,
-        **({"require_nav": True} if feature_source == "value" else {})
+        **({"require_nav": True} if feature_source == "value" else {}),
+        **({"industry_by_day": industry_by_day} if industry_by_day is not None else {}),
     )

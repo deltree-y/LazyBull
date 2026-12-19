@@ -69,7 +69,10 @@ def _build_industry_panel(snapshot: Optional[dict], mode: str = "cycle") -> Opti
     # 避免与 data_pipeline/charting 形成顶层循环导入，按需懒加载。
     from scripts.respi.lcd35.charting import _normalize_cycle_price, _normalize_intraday_price
 
-    industry_levels_mapping = _get_shenwan_levels_mapping()
+    day = (snapshot.get("published_account_day") or {}).get("trade_date")
+    industry_levels_mapping = (
+        _get_shenwan_levels_mapping(day) if day else _get_shenwan_levels_mapping()
+    )
     normalized_position_map: dict[str, object] = {}
     for pos_key, pos in positions.items():
         normalized_key = _normalize_ts_code_key(pos_key)

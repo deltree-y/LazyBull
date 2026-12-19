@@ -110,7 +110,7 @@ T+1 指令帧、pending 两队经宿主核对重建——快照经 ⑤ 定稿修
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import pandas as pd
 from loguru import logger
@@ -443,14 +443,17 @@ class PaperHost(PaperHostRecoveryMixin):
             )
         self._assert_no_future_price(assembly.price_data, corrected)
         corrected_ts = self._to_timestamp(corrected)
-        engine = self._new_engine(assembly.features_by_date)
+        phases = self._industry_phases(corrected)
+        engine_options = {"industry_reader": lambda: phases[0]} if phases is not None else {}
+        engine = self._new_engine(assembly.features_by_date, **engine_options)
         self._restore_or_init_anchor(engine, corrected_ts)
         self._wire_day_inputs(engine, corrected_ts, assembly.price_data)
         try:
             _etf_sup.attach_paper_etf_coordinator(self, engine, corrected)
             day, was_signal_day, step_calendar = prepare_daily_schedule(self, engine, corrected_ts)
             trade_start = len(engine.trades)
-            engine.run_step(corrected_ts, step_calendar, assembly.price_data)
+            industry_options = self._industry_step_options(phases)
+            engine.run_step(corrected_ts, step_calendar, assembly.price_data, **industry_options)
             if day is not None:
                 settle_live_day(engine, corrected_ts, day)
             if fills is not None:
@@ -561,7 +564,33 @@ class PaperHost(PaperHostRecoveryMixin):
     # 引擎装配（每日新建）与恢复
     # ------------------------------------------------------------------
 
-    def _new_engine(self, features_by_date: Dict[str, pd.DataFrame]) -> BacktestEngineML:
+    def _industry_phases(self, day: str) -> Optional[tuple[pd.DataFrame, pd.DataFrame]]:
+        from src.lazybull.data.market_history import market_calendar
+        from src.lazybull.data.sw_store import takeover_exists
+        from src.lazybull.data.sw_views import trading_frames
+
+        limit = self.engine_kwargs.get("max_per_industry")
+        if not getattr(self.signal, "model_asof", None) or not limit:
+            return None
+        root = self.panel_store.root
+        if not takeover_exists(root):
+            return None
+        return trading_frames(root, day, market_calendar(root))
+
+    @staticmethod
+    def _industry_step_options(
+        phases: Optional[tuple[pd.DataFrame, pd.DataFrame]],
+    ) -> Dict[str, Any]:
+        from src.lazybull.v2.core.decision.industry_constraint import load_industry_mapping
+
+        if phases is None:
+            return {}
+        return {"industries": tuple(load_industry_mapping(frame) for frame in phases)}
+
+    def _new_engine(
+        self, features_by_date: Dict[str, pd.DataFrame], *,
+        industry_reader: Optional[Callable[[], pd.DataFrame]] = None,
+    ) -> BacktestEngineML:
         """每日新建引擎实例（不跨日持有；§17.7 硬项⑧单进程单引擎）。"""
         engine = NativeMergeBacktestEngineML(
             features_by_date=features_by_date,
@@ -570,7 +599,7 @@ class PaperHost(PaperHostRecoveryMixin):
             cost_model=self.cost_model,
             stock_basic=self.stock_basic,
             data_storage=self.data_storage,
-            industry_reader=self.loader.load_shenwan_industry,
+            industry_reader=industry_reader or self.loader.load_shenwan_industry,
             verbose=self.verbose,
             portfolio_merger=self.portfolio_merger,
             sleeve_id=SLEEVE_ID,

@@ -21,6 +21,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+
+from src.lazybull.data.sw_views import View, anchored_feature, check_frozen_features, native_view
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 import pandas as pd
@@ -739,7 +741,10 @@ def _cached_value_base_needs_refresh(root: Path, destination: Path) -> tuple[boo
     return True, empty_columns
 
 
-def _reuse_value_base(root: Path, destination: Path, day: str) -> Path | None:
+def _reuse_value_base(
+    root: Path, destination: Path, day: str, *,
+    visible_digest: str | None = None, published: bool = False,
+) -> Path | None:
     """复用有效缓存，或就地补齐旧版缓存的融资余额列。"""
     import json
 
@@ -749,6 +754,13 @@ def _reuse_value_base(root: Path, destination: Path, day: str) -> Path | None:
         return None
     schema = pq.read_schema(destination)
     attrs = json.loads((schema.metadata or {}).get(b"PANDAS_ATTRS", b"{}"))
+    if visible_digest is not None:
+        if attrs.get("sw_visible_digest") != visible_digest:
+            if published:
+                raise ValueError(f"A2.0 {day} 已发布基础截面的行业摘要不符 {destination}")
+            return None
+        if published:
+            return destination
     if "rzye_chg_20" not in schema.names or attrs.get("margin_observations") == "21_from_clean_market":
         needs_refresh, empty_columns = _cached_value_base_needs_refresh(root, destination)
         if needs_refresh:
@@ -766,7 +778,35 @@ def _reuse_value_base(root: Path, destination: Path, day: str) -> Path | None:
     return None
 
 
-def build_value_base(data_root: str | Path, day: str) -> Path:
+def _value_base_path(root: Path, day: str, view: View | None, replace_infer: bool) -> Path:
+    base = root / "features/a20_base"
+    if view and view.changed:
+        check_frozen_features(root, view, allow_infer=replace_infer)
+        return base / "sw" / day / f"{view.visible_digest}.parquet"
+    return base / f"{day}.parquet"
+
+
+def _resolve_value_base_cache(
+    root: Path, day: str, industry_view: View | None, replace_infer: bool,
+) -> tuple[View | None, Path, bool]:
+    view = industry_view if industry_view is not None else native_view(root, day)
+    if industry_view is None and view and view.changed:
+        existing_anchor = anchored_feature(root, day)
+        if existing_anchor is not None:
+            return view, existing_anchor, True
+    destination = _value_base_path(root, day, view, replace_infer)
+    receipt = root / "features/value_daily_ready" / f"{day}.json"
+    identity = view.visible_digest if view and view.changed else None
+    cached = _reuse_value_base(
+        root, destination, day, visible_digest=identity, published=receipt.is_file()
+    )
+    return view, cached or destination, cached is not None
+
+
+def build_value_base(
+    data_root: str | Path, day: str, *, industry_view: View | None = None,
+    replace_infer: bool = False,
+) -> Path:
     """捕获原特征构建器的推理行，在账户、训练及通用 cs_infer 之外落盘。"""
     from src.lazybull.data.market_history import market_calendar
     from src.lazybull.factors.north_flow import NORTH_COLS
@@ -774,9 +814,9 @@ def build_value_base(data_root: str | Path, day: str) -> Path:
     from src.lazybull.v2.common.model_schema import VALUE_FEATURE_CANDIDATES
 
     root = Path(data_root)
-    destination = root / "features/a20_base" / f"{day}.parquet"
-    if cached := _reuse_value_base(root, destination, day):
-        return cached
+    view, destination, cached = _resolve_value_base_cache(root, day, industry_view, replace_infer)
+    if cached:
+        return destination
     calendar = market_calendar(root)
     if day not in calendar:
         raise ValueError(f"A2.0 基础截面日不在 SSE 开市日历 {day}")
@@ -784,7 +824,10 @@ def build_value_base(data_root: str | Path, day: str) -> Path:
     storage = Storage(root_path=str(root))
     loader = DataLoader(storage)
     north = north_flow_day(root / "raw", day, calendar)
-    industry = loader.load_shenwan_industry()
+    if view and view.changed:
+        industry = view.industry_frame()
+    else:
+        industry = loader.load_shenwan_industry()
     if industry is None or industry.empty:
         raise FileNotFoundError("A2.0 基础特征缺申万行业映射")
     captured = []
@@ -827,4 +870,6 @@ def build_value_base(data_root: str | Path, day: str) -> Path:
     _complete_sparse_margin(root, day, captured[0])
     # 记录本次依赖的 raw 内容指纹：数据补录（文件大小变化）后缓存自动失效重建。
     captured[0].attrs[_REFRESH_FINGERPRINT_ATTR] = _sensitive_raw_fingerprint(root)
+    if view and view.changed:
+        captured[0].attrs["sw_visible_digest"] = view.visible_digest
     return _save_value_base(captured[0], destination)

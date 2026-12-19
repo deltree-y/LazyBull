@@ -11,7 +11,7 @@ from ..common.trade_status import is_tradeable
 from ..data.loader_announcement import report_state_by_observation
 from ..data.market_history import day_path
 from ..data.prelabel_history import historic_names
-from ..data.sw_industry_pit import named_view, normalize_events, select_batch
+from ..data.sw_views import resolve_view
 from ..factors.announcement_utils import EventState, choose_revisions, with_availability
 from .domains import resolve_stock_domain
 
@@ -296,8 +296,6 @@ class IndustryUniverse:
 
     def __init__(self, root: Path, calendar: pd.DatetimeIndex) -> None:
         self.root = root
-        self.events = normalize_events(pd.read_parquet(root / "raw/sw_industry_history.parquet"))
-        self.codes = pd.read_parquet(root / "clean/sw_industry_code_table.parquet")
         self.stock = pd.read_parquet(root / "clean/stock_basic.parquet").set_index(
             "ts_code", verify_integrity=True
         )
@@ -308,7 +306,7 @@ class IndustryUniverse:
         )
 
     def groups(self, day: str, index: pd.Index) -> pd.DataFrame:
-        return named_view(select_batch(self.events, day), self.codes, index)
+        return resolve_view(self.root, day).groups(index)
 
     def eligibility(
         self, day: str, quote: pd.DataFrame, market: pd.DataFrame, groups: pd.DataFrame
