@@ -85,19 +85,8 @@ def _normalize_date(value) -> Optional[str]:
     return text[:8] if len(text) >= 8 else None
 
 
-def _build_ttm_table(cashflow_raw: pd.DataFrame) -> pd.DataFrame:
-    """把累计期现金流量表原始行转换为版本化 TTM 表。
-
-    输入需包含 ts_code/ann_date/end_date（f_ann_date 可选），
-    输出含 ts_code、end_date、avail_date（数据可用时间）与 TTM 因子列。
-
-    TTM 推导（q_y 为 y 年第 q 季度）：
-        TTM(q_y) = cum(q_y) - cum(q_{y-1}) + cum(Q4_{y-1})
-    每个目标报告期在自身、去年同季度或去年 Q4 任一版本可用时生成事件快照，
-    各累计值均按事件日之前最近可见版本解析。依赖期晚到修订因此会重算当前
-    报告期 TTM，但不会跨修订可用时间向历史回填。
-    Q4 行两项相消退化为 cum(Q4_y)（年报即全年累计，与公式自洽）。
-    """
+def _prepare_ttm_inputs(cashflow_raw: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """标准化现金流日期、可用日和累计值，再按公告版本去重。"""
     work = cashflow_raw.copy()
     for col in ("ann_date", "end_date", "f_ann_date"):
         if col in work.columns:
@@ -120,7 +109,23 @@ def _build_ttm_table(cashflow_raw: pd.DataFrame) -> pd.DataFrame:
         ["ts_code", "end_date", "avail_date"],
         deterministic_ties=True,
     )
+    return work, cum_cols_present
 
+
+def _build_ttm_table(cashflow_raw: pd.DataFrame) -> pd.DataFrame:
+    """把累计期现金流量表原始行转换为版本化 TTM 表。
+
+    输入需包含 ts_code/ann_date/end_date（f_ann_date 可选），
+    输出含 ts_code、end_date、avail_date（数据可用时间）与 TTM 因子列。
+
+    TTM 推导（q_y 为 y 年第 q 季度）：
+        TTM(q_y) = cum(q_y) - cum(q_{y-1}) + cum(Q4_{y-1})
+    每个目标报告期在自身、去年同季度或去年 Q4 任一版本可用时生成事件快照，
+    各累计值均按事件日之前最近可见版本解析。依赖期晚到修订因此会重算当前
+    报告期 TTM，但不会跨修订可用时间向历史回填。
+    Q4 行两项相消退化为 cum(Q4_y)（年报即全年累计，与公式自洽）。
+    """
+    work, cum_cols_present = _prepare_ttm_inputs(cashflow_raw)
     if len(work) == 0:
         return work
 

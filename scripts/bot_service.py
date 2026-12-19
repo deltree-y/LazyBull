@@ -165,6 +165,7 @@ class SimpleHandler(dts.AsyncChatbotHandler):
             "date": self.handle_date,
             "temp": lambda args, inc: self.run_shell(["vcgencmd", "measure_temp"], inc),
             "ip": lambda args, inc: self.run_shell(["curl", "ifconfig.me"], inc),
+            "pos": self.handle_positions,
             "positions": self.handle_positions,
             "trade": self.handle_trade,
             "model": self.handle_model,
@@ -357,15 +358,18 @@ class SimpleHandler(dts.AsyncChatbotHandler):
         # date 命令也可以带格式化参数
         self.run_shell(["date"] + args, incoming)
 
-    def handle_positions(self, args, incoming):
-        """查看持仓 — 手机友好格式
-        用法: positions [日期]  例: positions 20260304
-        """
-        trade_date = args[0] if args else pd.Timestamp.today().strftime("%Y%m%d")
+    def handle_positions(self, args: list[str], incoming) -> None:
+        """查看持仓，默认使用当前账户最近一次交易日期。"""
         try:
-            if resolve_entry_engine() == "v2":
+            is_v2 = resolve_entry_engine() == "v2"
+            store = PaperStateStore(create_layout=False) if is_v2 else PaperStorage()
+            trade_date = args[0].replace("-", "") if args else store.load_last_trade_date()
+            if not trade_date:
+                self._safe_reply("当前账户暂无交易记录", incoming)
+                return
+            if is_v2:
                 text = format_v2_positions(
-                    trade_date, store=PaperStateStore(), data_root=Path(get_data_root())
+                    trade_date, store=store, data_root=Path(get_data_root()), mobile=True
                 )
             else:
                 text = format_positions_mobile(trade_date)
@@ -373,21 +377,18 @@ class SimpleHandler(dts.AsyncChatbotHandler):
         except Exception as e:
             self._safe_reply(f"查询持仓失败: {e}", incoming)
 
-    def handle_trade(self, args, incoming):
+    def handle_trade(self, args: list[str], incoming) -> None:
         """执行交易 — 异步执行，完成后返回结果
-        用法: trade <日期|next>  例: trade 20260304 / trade next
+        用法: trade [日期|next]，省略参数时执行 trade next。
         """
-        if not args:
-            self._safe_reply("错误: 请指定交易日期或 next，如 trade 20260314", incoming)
-            return
-
-        if args[0].lower() == "next":
+        requested = args[0] if args else "next"
+        if requested.lower() == "next":
             trade_date = self._resolve_next_trade_date()
             if trade_date is None:
                 self._safe_reply("错误: 无法获取下一个交易日", incoming)
                 return
         else:
-            trade_date = args[0]
+            trade_date = requested
         # 盘中触发当日交易时，当日公告可能尚未全部发布（盘后才披露），
         # PIT 因子会纳入盘中已发布的当日公告值（既有审计低危项），显式提示用户。
         intraday_warn = ""
@@ -448,10 +449,10 @@ class SimpleHandler(dts.AsyncChatbotHandler):
         """显示帮助信息"""
         text = (
             "可用命令\n\n"
-            "positions [日期]\n"
-            "  查看持仓（默认今天）\n\n"
-            "trade <日期|next>\n"
-            "  执行交易（next=下一交易日）\n\n"
+            "pos [日期]\n"
+            "  查看持仓（默认最近一次交易日）\n\n"
+            "trade [日期|next]\n"
+            "  执行交易（默认推进到下一交易日）\n\n"
             "paper <paper_trade 子命令...>\n"
             "  透传执行 paper_trade.py 的其他子命令\n\n"
             "model\n"

@@ -739,10 +739,35 @@ def _cached_value_base_needs_refresh(root: Path, destination: Path) -> tuple[boo
     return True, empty_columns
 
 
+def _reuse_value_base(root: Path, destination: Path, day: str) -> Path | None:
+    """复用有效缓存，或就地补齐旧版缓存的融资余额列。"""
+    import json
+
+    import pyarrow.parquet as pq
+
+    if not destination.is_file():
+        return None
+    schema = pq.read_schema(destination)
+    attrs = json.loads((schema.metadata or {}).get(b"PANDAS_ATTRS", b"{}"))
+    if "rzye_chg_20" not in schema.names or attrs.get("margin_observations") == "21_from_clean_market":
+        needs_refresh, empty_columns = _cached_value_base_needs_refresh(root, destination)
+        if needs_refresh:
+            logger.warning(f"A2.0 基础截面 {day} 存在全空列 {empty_columns} 且上游 raw 已更新，重新构建")
+            return None
+        if empty_columns:
+            logger.debug(
+                f"A2.0 基础截面 {day} 存在全空列 {empty_columns}，上游 raw 未更新，沿用缓存"
+            )
+        return destination
+    if "margin_observations" not in attrs:
+        existing = pd.read_parquet(destination)
+        _complete_sparse_margin(root, day, existing)
+        return _save_value_base(existing, destination)
+    return None
+
+
 def build_value_base(data_root: str | Path, day: str) -> Path:
     """捕获原特征构建器的推理行，在账户、训练及通用 cs_infer 之外落盘。"""
-    import json
-    import pyarrow.parquet as pq
     from src.lazybull.data.market_history import market_calendar
     from src.lazybull.factors.north_flow import NORTH_COLS
     from src.lazybull.features.runtime_disclosures import north_flow_day
@@ -750,32 +775,8 @@ def build_value_base(data_root: str | Path, day: str) -> Path:
 
     root = Path(data_root)
     destination = root / "features/a20_base" / f"{day}.parquet"
-    if destination.is_file():
-        schema = pq.read_schema(destination)
-        attrs = json.loads((schema.metadata or {}).get(b"PANDAS_ATTRS", b"{}"))
-        if (
-            "rzye_chg_20" not in schema.names
-            or attrs.get("margin_observations") == "21_from_clean_market"
-        ):
-            # 缓存里有整列全空的值列时，只有上游 raw 确实更新过才重建：
-            # 数据源尚未补录时反复重建纯属浪费（单日构建为分钟级）；
-            # 一旦数据补录，下一次调用即自动取到真实值（"第一时间恢复"）。
-            needs_refresh, empty_columns = _cached_value_base_needs_refresh(root, destination)
-            if needs_refresh:
-                logger.warning(
-                    f"A2.0 基础截面 {day} 存在全空列 {empty_columns} 且上游 raw 已更新，重新构建"
-                )
-            else:
-                if empty_columns:
-                    logger.debug(
-                        f"A2.0 基础截面 {day} 存在全空列 {empty_columns}，"
-                        "上游 raw 未更新，沿用缓存"
-                    )
-                return destination
-        elif "margin_observations" not in attrs:
-            existing = pd.read_parquet(destination)
-            _complete_sparse_margin(root, day, existing)
-            return _save_value_base(existing, destination)
+    if cached := _reuse_value_base(root, destination, day):
+        return cached
     calendar = market_calendar(root)
     if day not in calendar:
         raise ValueError(f"A2.0 基础截面日不在 SSE 开市日历 {day}")

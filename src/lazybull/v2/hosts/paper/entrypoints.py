@@ -29,7 +29,9 @@ from src.lazybull.v2.hosts.paper.factory import create_paper_host, format_host_m
 from src.lazybull.v2.hosts.paper.host import PaperDayResult
 from src.lazybull.v2.hosts.paper.instruction_format import load_display_fund_daily
 from src.lazybull.v2.hosts.paper.nav_valuation import published_sleeve_valuation, same_value
+from src.lazybull.v2.hosts.paper.performance import load_account_start_date
 from src.lazybull.v2.hosts.paper.positions_display import format_positions_overview
+from src.lazybull.v2.hosts.paper.positions_mobile import format_mobile_overview
 from src.lazybull.v2.hosts.paper.state_store import GENERATION_INFO_KEY, PaperStateStore
 
 
@@ -302,28 +304,30 @@ def _load_industries(data_root: Path, trade_date: str) -> tuple[Dict[str, str], 
 
 
 def format_v2_positions(
-    trade_date: str, *, store: PaperStateStore, data_root: Optional[Path] = None
+    trade_date: str,
+    *,
+    store: PaperStateStore,
+    data_root: Optional[Path] = None,
+    mobile: bool = False,
 ) -> str:
-    """v2 positions/bot positions 只读展示；不使用 legacy runner，不触发下载。"""
+    """v2 持仓只读展示；钉钉视图额外查询同期指数点位。"""
     account = load_v2_account_state(store)
     root = data_root or store.root_path.parent
     day = trade_date.replace("-", "")
-    receipt = {}
-    if _flatten_grouped_config(store.load_config() or {}).get("value_sleeve_version") == "A2.0":
-        authority = assert_complete_generation(store)
-        receipt = published_account_day(store.root_path, None, account.last_update, authority)
-        if day < account.last_update:
-            raise PaperHostError(f"当前持仓于 {account.last_update} 发布，无法用于 {day} 估值")
-    marks = receipt.get("mark_prices")
-    if marks is not None and day == receipt.get("trade_date"):
-        prices = marks
-    else:
-        prices = {**(marks or {}), **_load_mark_prices(root, day)}
-    total = account.get_total_value(prices)
-    if day == receipt.get("trade_date") and not same_value(total, receipt.get("nav")):
-        raise PaperHostError(f"持仓总资产与当日发布金额不符 {day}")
-    industries, industry_label = _load_industries(root, day)
+    config = _flatten_grouped_config(store.load_config() or {})
+    prices, total = _value_v2_positions(store, account, config, root, day)
     stock_names = _load_stock_names(root)
+    if mobile:
+        return format_mobile_overview(
+            day=day,
+            account=account,
+            prices=prices,
+            stock_names=stock_names,
+            total_value=total,
+            initial_capital=float(config.get("initial_capital") or 0.0),
+            start_date=load_account_start_date(store, config),
+        )
+    industries, industry_label = _load_industries(root, day)
     for code in account.positions.keys() - industries.keys():
         if category := _etf_category_label(code, {}):
             name = stock_names.get(code, "")
@@ -337,6 +341,27 @@ def format_v2_positions(
         industries=industries,
         industry_label=industry_label,
     )
+
+
+def _value_v2_positions(
+    store: PaperStateStore, account: AccountState, config: Mapping[str, Any], root: Path, day: str
+) -> tuple[Dict[str, float], float]:
+    """估值复用当日完整代；查询之后的日期时沿用发布估值补缺。"""
+    receipt = {}
+    if config.get("value_sleeve_version") == "A2.0":
+        authority = assert_complete_generation(store)
+        receipt = published_account_day(store.root_path, None, account.last_update, authority)
+        if day < account.last_update:
+            raise PaperHostError(f"当前持仓于 {account.last_update} 发布，无法用于 {day} 估值")
+    marks = receipt.get("mark_prices")
+    if marks is not None and day == receipt.get("trade_date"):
+        prices = marks
+    else:
+        prices = {**(marks or {}), **_load_mark_prices(root, day)}
+    total = account.get_total_value(prices)
+    if day == receipt.get("trade_date") and not same_value(total, receipt.get("nav")):
+        raise PaperHostError(f"持仓总资产与当日发布金额不符 {day}")
+    return prices, total
 
 
 def assert_legacy_rollback_allowed(store: PaperStateStore) -> None:

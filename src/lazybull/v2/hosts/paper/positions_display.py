@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import List, Mapping, Optional, Tuple
 
 from src.lazybull.common.print_table import display_width, format_row
@@ -53,7 +54,9 @@ def _change(buy_price: float, price: float) -> Tuple[Optional[float], Optional[f
 
     每股涨跌额由调用方乘持股数得到持仓浮动盈亏金额。
     """
-    if buy_price is None or buy_price <= 0:
+    if buy_price is None or not all(
+        math.isfinite(value) and value > 0 for value in (buy_price, price)
+    ):
         return None, None
     return float(price) / float(buy_price) - 1.0, float(price) - float(buy_price)
 

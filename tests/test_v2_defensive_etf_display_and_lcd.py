@@ -24,7 +24,7 @@ from src.lazybull.v2.common.trading_config import TradingConfig
 from src.lazybull.v2.core.accounting.defensive_etf_book import COORDINATOR_ATTR
 from src.lazybull.v2.core.signal.base import Signal
 from src.lazybull.v2.hosts.backtest.runtime import create_backtest_engine_from_config
-from src.lazybull.v2.hosts.paper import entrypoints, factory
+from src.lazybull.v2.hosts.paper import entrypoints, factory, positions_mobile
 from src.lazybull.v2.hosts.paper.config_adapter import DefensiveEtfConfig
 from src.lazybull.v2.hosts.paper.instruction_format import format_instruction_frame_lines
 from tests.test_respi_35lcd_disp import _load_module, isolated_lcd_runtime  # noqa: F401
@@ -63,6 +63,10 @@ def test_positions_published_and_later_session(a20_account, enabled, monkeypatch
     later = entrypoints.format_v2_positions(THIRD, store=host.store, data_root=root)
 
     assert f"总资产: {receipt['nav']:,.2f}" in published
+    monkeypatch.setattr(positions_mobile, "_benchmark_return", lambda start, day: -0.02)
+    mobile = entrypoints.format_v2_positions(SECOND, store=host.store, data_root=root, mobile=True)
+    assert f"总资产 {receipt['nav']:,.0f} 元" in mobile
+    assert f"账户 {receipt['nav'] / CAPITAL - 1:+.2%} · 中证A100 -2.00%" in mobile
     if enabled:
         path = root / "raw" / "fund_daily" / f"{THIRD[:4]}-12-31.parquet"
         funds = pd.read_parquet(path)
@@ -76,6 +80,7 @@ def test_positions_published_and_later_session(a20_account, enabled, monkeypatch
         assert f"总资产: {expected:,.2f}" in later
         for text in (published, later):
             assert {BOND, GOLD, "十年国债ETF", "黄金ETF", "国债ETF"}.issubset(text.split())
+        assert all(name in mobile for name in ("十年国债ETF", "黄金ETF"))
     else:
         monkeypatch.setattr(entrypoints, "load_etf_names", lambda root: {})
         path = root / "raw" / "fund_daily" / f"{THIRD[:4]}-12-31.parquet"

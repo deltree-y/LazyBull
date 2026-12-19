@@ -26,6 +26,8 @@ from src.lazybull.v2.hosts.paper.instruction_format import (
     build_instruction_rows,
     format_instruction_table,
 )
+from src.lazybull.v2.hosts.paper.performance import load_account_start_date
+from src.lazybull.v2.hosts.paper.positions_mobile import format_mobile_overview
 
 
 @dataclass
@@ -317,46 +319,21 @@ def format_positions_mobile(
     except Exception:
         return f"无法加载 {trade_date} 的价格数据"
 
-    total_sign = "+" if snapshot.total_pnl_pct >= 0 else ""
     round_sign = "+" if snapshot.round_pnl_pct >= 0 else ""
-
-    lines = [
-        f"持仓概览 ({snapshot.trade_date})",
-        f"总资产: {snapshot.total_assets:,.0f}",
-        f"现金: {snapshot.cash:,.0f} | 市值: {snapshot.total_value:,.0f}",
-        f"本轮: {round_sign}{snapshot.round_pnl_pct:.2f}% | 总: {total_sign}{snapshot.total_pnl_pct:.2f}%",
-    ]
-    if snapshot.rebalance_info:
-        lines.append(snapshot.rebalance_info)
-    lines.append("")
-    lines.extend(
-        format_next_day_instructions(
-            snapshot.trade_date,
-            runner=snapshot.runner,
-            stock_names=snapshot.stock_names,
-        ).splitlines()
+    overview = format_mobile_overview(
+        day=snapshot.trade_date,
+        account=snapshot.runner.account.state,
+        prices=snapshot.prices,
+        stock_names=snapshot.stock_names,
+        total_value=snapshot.total_assets,
+        initial_capital=snapshot.initial_capital,
+        start_date=load_account_start_date(snapshot.runner.paper_storage),
     )
-    lines.append("---")
-
-    if snapshot.positions_df.empty:
-        lines.append("当前无持仓")
-        return _md_join(lines)
-
-    df_sorted = snapshot.positions_df.sort_values(by="收益率(%)", ascending=False)
-    for index, (_, row) in enumerate(df_sorted.iterrows(), 1):
-        code_display = row["股票代码"]
-        if "(" in code_display and code_display.endswith(")"):
-            ts_part = code_display[: code_display.index("(")]
-            name_part = code_display[code_display.index("(") + 1 : -1]
-            code_display = f"{name_part}({ts_part})"
-
-        pnl_pct = row["收益率(%)"]
-        pnl_sign = "+" if pnl_pct >= 0 else ""
-        lines.append(f"{index}. {code_display}")
-        lines.append(f"   {row['持仓股数']:.0f}股({row['买入均价']:.2f}->{row['当前价格']:.2f})")
-        lines.append(f"   {pnl_sign}{pnl_pct:.2f}% ({pnl_sign}{row['浮动盈亏']:,.0f})")
-
-    return _md_join(lines)
+    instructions = format_next_day_instructions(
+        snapshot.trade_date, runner=snapshot.runner, stock_names=snapshot.stock_names
+    )
+    lines = [f"本轮 {round_sign}{snapshot.round_pnl_pct:.2f}%", snapshot.rebalance_info]
+    return f"{overview}\n\n{_md_join(lines + instructions.splitlines())}"
 
 
 def format_next_day_instructions(

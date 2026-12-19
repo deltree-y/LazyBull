@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.211.91] - 2026-12-19
+
+- 钉钉 `trade` 默认执行 `trade next`。`pos` 默认查询当前账户最近一次交易日，支持显式日期，`positions` 保留为兼容别名。
+- 钉钉持仓概览显示账户累计收益和同期中证 A100 价格收益。明细按持仓收益率降序，以紧凑分列呈现代码、证券中文名、手数及收益率。
+- 拆出现金流 TTM 输入预处理及 A2.0 基础截面缓存复用判断，修复存量复杂度超限。
+
 ## [0.211.90] - 2026-12-19
 
 - `fund_market_sync` 同步场内 ETF 日线和复权因子到年度分区，并同步基础信息、生成分区 SHA-256 回执。`ensure_value_day` 接受可选 `etf_codes` 并执行幂等就绪校验，`DefensiveEtfConfig` 统一解析双桶配置。

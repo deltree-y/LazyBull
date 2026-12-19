@@ -247,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     original_resolve = bot_service.resolve_entry_engine
     bot_service.resolve_entry_engine = lambda *args, **kwargs: original_resolve(bot_root)
-    bot_service.PaperStateStore = lambda: PaperStateStore(root_path=str(bot_root))
+    bot_service.PaperStateStore = lambda **kwargs: PaperStateStore(root_path=str(bot_root), **kwargs)
     bot_service.format_v2_positions = lambda day, *args, **kwargs: format_v2_positions(
         day, store=PaperStateStore(root_path=str(bot_root)), data_root=ROOT / "data"
     )

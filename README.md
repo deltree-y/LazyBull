@@ -394,7 +394,9 @@ python scripts/paper_trade.py model-info
 python scripts/bot_service.py
 ```
 
-在批处理命令后加 `-PlanOnly` 可先查看窗口和行情覆盖。启动 Bot 后，首日在钉钉发送 `trade YYYYMMDD`，后续每个开市日收盘后发送 `trade next`。树莓派继续使用 `scripts/respi/lcd35_display.py`，其 SMB 配置指向新账户。
+在批处理命令后加 `-PlanOnly` 可先查看窗口和行情覆盖。启动 Bot 后，首日在钉钉发送 `trade YYYYMMDD`，后续每个开市日收盘后发送 `trade`（等同于 `trade next`）。树莓派继续使用 `scripts/respi/lcd35_display.py`，其 SMB 配置指向新账户。
+
+钉钉发送 `pos` 可查看当前纸面账户最后一次交易日的持仓，也可用 `pos YYYYMMDD` 指定估值日。`positions` 是兼容别名。概览显示自账户起始至查询日的累计收益，基准为中证 A100（原中证 100，`000903.SH`）的同期价格收益，按起始日昨收至查询日收盘计算。指数日线缺档时基准显示「—」。明细按当前持仓自买入以来的收益率降序排列，每行显示代码、证券中文名、手数和收益率，100 股或份为一手，零股以小数手显示。指数数据来自 [TuShare 指数日线](https://tushare.pro/document/2?doc_id=95)。
 
 WF 终端日志只显示 INFO 及以上级别，每条日志显示时间和正文。
 
