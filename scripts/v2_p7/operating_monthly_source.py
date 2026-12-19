@@ -17,6 +17,11 @@ import requests
 from loguru import logger
 
 ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
+
+from src.lazybull.common.data_network import domestic_request  # noqa: E402
+
 OUTPUT = ROOT / "data/reports/p7_operating_monthly_economic_20261116/input_announcements"
 COMPANIES = {
     "002352": "9900010448",
@@ -249,7 +254,7 @@ def query_year(code: str, year: int, deadline: float) -> dict[str, Any]:
                 "isHLtitle": "false",
             }
             time.sleep(0.3)
-            response = requests.post(API, data=request, headers=HEADERS, timeout=20)
+            response = domestic_request("POST", API, data=request, headers=HEADERS, timeout=20)
             response.raise_for_status()
             saved = {
                 "request": request,
@@ -292,8 +297,8 @@ def download_one(meta: dict[str, Any], deadline: float) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         time.sleep(0.3)
-        response = requests.get(
-            "https://static.cninfo.com.cn/" + meta["adjunctUrl"], headers=HEADERS, timeout=25
+        response = domestic_request(
+            "GET", "https://static.cninfo.com.cn/" + meta["adjunctUrl"], headers=HEADERS, timeout=25
         )
         response.raise_for_status()
         if not response.content.startswith(b"%PDF"):

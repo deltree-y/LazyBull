@@ -17,6 +17,7 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 
+from src.lazybull.common.data_network import domestic_session
 from scripts.v2_p7.a21_age_sources import ROOT, check_pin, read_json, sha, write_json
 
 OUT = ROOT / "data/reports/v2_a22_receivables_20261208"
@@ -65,7 +66,7 @@ def query(job: Job) -> dict[str, str]:
 def page(job: Job, offset: int) -> list:
     family = job[0]
     if not hasattr(_CLIENT, "session"):
-        _CLIENT.session = requests.Session()
+        _CLIENT.session = domestic_session()
     fields = FIELDS[family]
     payload = {"api_name": family, "token": os.environ["TS_TOKEN"], "fields": ",".join(fields),
                "params": {**query(job), "limit": LIMIT, "offset": offset}}

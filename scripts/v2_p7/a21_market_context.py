@@ -8,9 +8,9 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import requests
 from dotenv import load_dotenv
 
+from src.lazybull.common.data_network import domestic_session
 from scripts.v2_p7.a21_age_sources import BASE, OUT, ROOT, check_pin, partition, qualification, read_json, sha, write_json
 
 HISTORY = ROOT / "data/reports/v2_a_size_full_history_20261207/accounts"
@@ -26,7 +26,7 @@ def fetch_fx() -> None:
     fields = ["ts_code", "trade_date", "bid_close", "ask_close"]
     load_dotenv(ROOT / ".env")
     pages, rows, seen = [], [], set()
-    with requests.Session() as session:
+    with domestic_session() as session:
         while True:
             params = {"ts_code": FXCODE, "start_date": "20181101", "end_date": "20261029",
                       "limit": 800, "offset": len(rows)}

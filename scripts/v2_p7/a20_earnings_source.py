@@ -14,6 +14,7 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 
+from src.lazybull.common.data_network import domestic_session
 from scripts.v2_p7.a21_age_sources import BASE, ROOT, YEAR, check_pin, read_json, sha, write_json
 from scripts.v2_p7.a_v2_step0_r3_inputs import RUN as R3
 
@@ -101,7 +102,7 @@ def fetch(job: tuple[str, str]) -> dict:
         return pin
     records, counts, seen = [], [], set()
     param = "period" if name == "express_vip" else "end_date"
-    with requests.Session() as session:
+    with domestic_session() as session:
         while True:
             batch = remote_page(
                 session, name, {param: period, "limit": 2000, "offset": len(records)}, fields

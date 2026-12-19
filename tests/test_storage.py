@@ -252,7 +252,7 @@ class TestTushareClient:
         monkeypatch.setattr(config_module, "_global_config", config)
         monkeypatch.setenv("TS_TOKEN", "fake-token")
         monkeypatch.setattr(tushare_client_module.ts, "set_token", lambda token: None)
-        monkeypatch.setattr(tushare_client_module.ts, "pro_api", lambda: object())
+        monkeypatch.setattr(tushare_client_module.ts, "pro_api", lambda token: object())
 
         client = tushare_client_module.TushareClient(verbose=False)
 
@@ -271,7 +271,7 @@ class TestTushareClient:
         monkeypatch.setattr(config_module, "_global_config", config)
         monkeypatch.setenv("TS_TOKEN", "fake-token")
         monkeypatch.setattr(tushare_client_module.ts, "set_token", lambda token: None)
-        monkeypatch.setattr(tushare_client_module.ts, "pro_api", lambda: object())
+        monkeypatch.setattr(tushare_client_module.ts, "pro_api", lambda token: object())
 
         client = tushare_client_module.TushareClient(
             max_retries=2,

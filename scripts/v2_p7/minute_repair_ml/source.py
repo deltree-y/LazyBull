@@ -200,6 +200,8 @@ class MinuteSource:
     def _post(self, params: Mapping[str, Any]) -> tuple[int, Mapping[str, Any]]:
         import requests
 
+        from src.lazybull.common.data_network import domestic_request
+
         body = {
             "api_name": str(spec.MINUTE["api"]),
             "token": self._token,
@@ -209,7 +211,7 @@ class MinuteSource:
         self._pace()
         self.requests += 1
         try:
-            response = requests.post(ENDPOINT, json=body, timeout=self.timeout)
+            response = domestic_request("POST", ENDPOINT, json=body, timeout=self.timeout)
         except requests.RequestException as exc:
             raise TransportFailure(f"{type(exc).__name__}: {exc}") from exc
         status = int(response.status_code)

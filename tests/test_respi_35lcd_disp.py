@@ -279,22 +279,47 @@ def test_snapshot_timeout_ignores_legacy_env_key(monkeypatch):
     assert module.REALTIME_SNAPSHOT_TIMEOUT_SECONDS == baseline_timeout
 
 
-def test_fetch_network_context_temporarily_clears_proxy_env(monkeypatch):
-    module = _load_module()
+def test_fetch_network_context_routes_only_market_hosts_directly(monkeypatch):
+    from requests.utils import get_environ_proxies, select_proxy
 
-    monkeypatch.setenv("LAZYBULL_FETCH_BYPASS_PROXY", "1")
-    monkeypatch.setenv("HTTP_PROXY", "http://proxy.local:8080")
+    module = _load_module()
+    monkeypatch.delenv("LAZYBULL_FETCH_BYPASS_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("https_proxy", raising=False)
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.local:8080")
-    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setenv("NO_PROXY", "existing.local")
+
+    def proxy(host):
+        url = f"https://{host}/"
+        return select_proxy(url, get_environ_proxies(url))
 
     with module._fetch_network_context():
-        assert os.environ.get("HTTP_PROXY") is None
-        assert os.environ.get("HTTPS_PROXY") is None
-        assert os.environ.get("NO_PROXY") == "*"
+        for host in (
+            "push2.eastmoney.com", "82.push2.eastmoney.com", "vip.stock.finance.sina.com.cn",
+            "hq.sinajs.cn", "existing.local",
+        ):
+            assert proxy(host) is None
+        assert proxy("other.example.org") == "http://proxy.local:8080"
 
-    assert os.environ.get("HTTP_PROXY") == "http://proxy.local:8080"
-    assert os.environ.get("HTTPS_PROXY") == "http://proxy.local:8080"
-    assert os.environ.get("NO_PROXY") is None
+    assert os.environ["NO_PROXY"] == "existing.local"
+    assert proxy("push2.eastmoney.com") == "http://proxy.local:8080"
+
+
+def test_efinance_direct_session_keeps_other_sessions_unchanged(monkeypatch):
+    import requests
+
+    module = _load_module()
+    monkeypatch.delenv("LAZYBULL_FETCH_BYPASS_PROXY", raising=False)
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "custom-ca.pem")
+    with requests.Session() as session:
+        session.proxies["https"] = "http://proxy.invalid"
+        monkeypatch.setitem(sys.modules, "efinance.shared", SimpleNamespace(session=session))
+        module._configure_efinance_session()
+        assert not session.trust_env
+        assert not session.proxies
+        assert session.verify == "custom-ca.pem"
+        with requests.Session() as unrelated:
+            assert unrelated.trust_env
 
 
 def test_fetch_network_context_respects_disable_switch(monkeypatch):

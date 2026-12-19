@@ -6,6 +6,8 @@ from typing import Dict, List, Optional
 import pandas as pd
 import tushare as ts
 
+from ...common.data_network import sdk_network
+
 
 class ClientBasicMixin:
     """TushareClient 基础信息 mixin。"""
@@ -159,5 +161,5 @@ class ClientBasicMixin:
             实时行情DataFrame，包含 ts_code, name, price, pre_close, open,
             high, low, volume, amount, time 等字段
         """
-        #return self.query("realtime_quote", ts_code=ts_codes)
-        return ts.realtime_quote(ts_code=ts_codes)
+        with sdk_network():
+            return ts.realtime_quote(ts_code=ts_codes)

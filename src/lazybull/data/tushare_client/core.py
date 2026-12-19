@@ -8,11 +8,11 @@ import time
 from typing import Dict, List, Optional
 
 import pandas as pd
-import requests
 import tushare as ts
 from loguru import logger
 
 from ...common.config import get_tushare_settings
+from ...common.data_network import bypass_sdk_proxy, domestic_request, sdk_network
 
 FINA_INDICATOR_DEFAULT_FIELDS = (
     "ts_code,ann_date,end_date,update_flag,"
@@ -110,8 +110,9 @@ class ClientCoreMixin:
         self._last_request_time_by_api: Dict[str, float] = {}
 
         if verbose:
+            route = "直连" if official_https or bypass_sdk_proxy() else "沿用系统代理设置"
             logger.info(
-                f"TuShare客户端初始化成功, 限频: {self.rate_limit}次/分钟 "
+                f"TuShare客户端初始化成功, 网络: {route}, 限频: {self.rate_limit}次/分钟 "
                 f"(线程安全令牌桶), 限流重试等待: {self._retry_rate_limit_sleep}s"
             )
         self.verbose = verbose
@@ -220,14 +221,17 @@ class ClientCoreMixin:
     def _query_provider(self, api_name: str, fields: Optional[str], params: dict) -> pd.DataFrame:
         """保留 SDK 调用，并支持正式 HTTPS JSON 端点逐页回执校验。"""
         if not getattr(self, "_official_https", False):
-            return self.pro.query(api_name, fields=fields, **params)
+            with sdk_network():
+                return self.pro.query(api_name, fields=fields, **params)
         payload = {
             "api_name": api_name,
             "token": self.token,
             "params": params,
             "fields": fields or "",
         }
-        response = requests.post("https://api.tushare.pro", json=payload, timeout=(8, 45))
+        response = domestic_request(
+            "POST", "https://api.tushare.pro", json=payload, timeout=(8, 45)
+        )
         response.raise_for_status()
         result = response.json()
         if result["code"] != 0:

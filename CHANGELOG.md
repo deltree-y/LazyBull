@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.211.94] - 2026-12-19
+
+- 修复纸面交易和 Bot 补数绕过旧下载脚本的代理设置、导致 TuShare TLS 握手反复超时的问题。国内 HTTP 数据请求使用专用直连会话，覆盖申万、巨潮资讯及农业农村部等研究来源，保留自定义 CA 配置和原有超时、分页、重试逻辑。
+- TuShare SDK、树莓派 efinance 和 AKShare 按域名直连，并发调用结束后恢复原有代理例外。移除下载和日更入口对进程代理的全局清理，避免影响其他服务。保留 SDK 的显式退出开关。
+- 增加代理选择、重定向、异常恢复和并发回归，修正协调器独立 `value_day` 阶段断言和 TuShare 初始化测试桩。
+
 ## [0.211.93] - 2026-12-19
 
 - 纸面发布与默认读取统一使用 `data/paper`，模板改为 `configs/paper.yaml`，同步树莓派共享路径，模型和 LCD 展示去掉策略版本前缀。已有其他账户时阻止覆盖。

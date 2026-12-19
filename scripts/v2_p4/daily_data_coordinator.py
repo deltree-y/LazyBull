@@ -605,35 +605,6 @@ def stage_clean(run_id: str, args: argparse.Namespace, log_path: Path) -> dict[s
 # ---------------------------------------------------------------------------
 # 阶段：cs_infer（旧侧推理准备）
 # ---------------------------------------------------------------------------
-#: 终端/系统常注入 HTTP 代理（如 http://192.168.1.21:18081），TuShare 走代理会
-#: Read timed out 甚至长期挂起（`scripts/raw_download/cli.py` 同源处置）。本进程内清除，
-#: 不修改系统设置与其它进程。
-_PROXY_ENV_KEYS: tuple[str, ...] = (
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-)
-
-
-def _bypass_proxy() -> list[str]:
-    """强制本进程直连 TuShare（返回被清除的代理键）。
-
-    仅清环境变量不足以直连：``requests`` 在 Windows 上还会经
-    ``urllib.request.getproxies()`` 读取注册表代理设置，故同时置 ``NO_PROXY=*``；
-    并设置 socket 默认超时，避免无超时请求长期挂起（实测 25 分钟零 CPU 阻塞）。
-    """
-    removed = [key for key in _PROXY_ENV_KEYS if os.environ.pop(key, None) is not None]
-    os.environ["NO_PROXY"] = "*"
-    os.environ["no_proxy"] = "*"
-    socket.setdefaulttimeout(60.0)
-    if removed:
-        logger.info(f"已在本进程内清除代理变量（直连，NO_PROXY=*）: {sorted(removed)}")
-    return removed
-
-
 def _cs_infer_builder_flags(config_path: Path | None = None) -> tuple[int, bool]:
     """旧侧推理（cs_infer）构建口径：与现役纸面 runner 逐字一致。
 
@@ -660,7 +631,7 @@ def stage_cs_infer(run_id: str, args: argparse.Namespace, log_path: Path) -> dic
     from src.lazybull.features import FeatureBuilder
     from src.lazybull.features.ensure.entry import ensure_features_for_date
 
-    _bypass_proxy()
+    socket.setdefaulttimeout(60.0)
     get_config()
     calendar = load_calendar()
     dates = gap_days(calendar, args.cs_infer_start, args.target_date)

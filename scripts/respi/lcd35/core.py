@@ -29,7 +29,7 @@ import threading
 import json
 import tempfile
 import os
-from contextlib import contextmanager
+from contextlib import AbstractContextManager
 from pathlib import Path
 from datetime import datetime, timedelta
 from datetime import time as dt_time
@@ -48,6 +48,11 @@ sys.path.insert(0, str(scripts_dir))
 
 # ---------- 项目日志 ----------
 from scripts.respi.lcd35._context import _read_display_reference
+from src.lazybull.common.data_network import (  # noqa: E402
+    bypass_sdk_proxy,
+    configure_direct_session,
+    sdk_network,
+)
 from src.lazybull.common.logger import setup_logger  # noqa: E402
 from src.lazybull.common.config import (  # noqa: E402
     get_config,
@@ -210,7 +215,6 @@ COLOR_USAGE_BAR_HIGH = (225, 95, 95)
 
 _diag_lock = threading.Lock()
 _diag_once_keys: set[str] = set()
-_proxy_guard_lock = threading.RLock()
 _snapshot_cache_lock = threading.Lock()
 _snapshot_fetch_lock = threading.Lock()
 _latest_holdings_snapshot_cache: Optional[dict] = None
@@ -223,17 +227,6 @@ _industry_mapping_cache_lock = threading.Lock()
 _industry_mapping_cache: dict[str, dict[str, str]] = {}
 _industry_levels_cache_lock = threading.Lock()
 _industry_levels_cache: Optional[dict[str, tuple[str, str, str]]] = None
-
-_PROXY_ENV_KEYS = (
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "NO_PROXY",
-    "no_proxy",
-)
 
 
 def _is_intraday_trading_time(point_time: datetime) -> bool:
@@ -363,9 +356,8 @@ def _get_target_cycle_data_date(
 
 
 def _should_bypass_proxy_for_fetch() -> bool:
-    """判断抓数阶段是否临时禁用代理。"""
-    raw = str(os.getenv("LAZYBULL_FETCH_BYPASS_PROXY", "1")).strip().lower()
-    return raw not in {"0", "false", "off", "no"}
+    """树莓派第三方行情 SDK 的代理策略。"""
+    return bypass_sdk_proxy(lcd=True)
 
 
 def _is_runtime_trace_enabled() -> bool:
@@ -519,81 +511,20 @@ def _refresh_realtime_index_pcts_async() -> None:
     threading.Thread(target=_runner, daemon=True).start()
 
 
-@contextmanager
-def _fetch_network_context():
-    """抓数专用网络上下文：按配置临时禁用代理，退出时恢复。"""
-    if not _should_bypass_proxy_for_fetch():
-        yield
-        return
-
-    with _proxy_guard_lock:
-        backup = {k: os.environ.get(k) for k in _PROXY_ENV_KEYS}
-        try:
-            for key in _PROXY_ENV_KEYS:
-                os.environ.pop(key, None)
-            # requests/urllib 在 NO_PROXY=* 下会直接绕过代理
-            os.environ["NO_PROXY"] = "*"
-            os.environ["no_proxy"] = "*"
-            yield
-        finally:
-            for key in _PROXY_ENV_KEYS:
-                value = backup.get(key)
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
+def _fetch_network_context() -> AbstractContextManager[None]:
+    """仅添加行情 SDK 使用的国内域名，保留其他服务的代理。"""
+    return sdk_network(lcd=True)
 
 
 def _configure_efinance_session() -> None:
-    """为 efinance 配置自定义 requests Session，增强网络稳定性。
-    
-    配置内容：
-    - 设置连接/读取超时，避免长期挂起
-    - 配置 User-Agent 伪装成手机客户端，降低被风控风险
-    - 配置连接池和重试机制
-    """
+    """只配置 efinance 自己的会话，旧版没有共享会话时由域名例外负责。"""
     try:
-        import requests
-        from requests.adapters import HTTPAdapter
-        from urllib3.util.retry import Retry
-        
-        # 创建自定义 session
-        session = requests.Session()
-        
-        # 配置超时和 User-Agent
-        session.timeout = (EFINANCE_CONNECT_TIMEOUT_SECONDS, EFINANCE_READ_TIMEOUT_SECONDS)
-        session.headers.update({
-            'User-Agent': EFINANCE_USER_AGENT,
-        })
-        
-        # 配置连接池：减少连接复用，降低断连风险
-        adapter_config = HTTPAdapter(
-            pool_connections=5,
-            pool_maxsize=5,
-            max_retries=Retry(
-                total=0,  # 由 efinance 外层控制重试
-                backoff_factor=0.5,
-            )
-        )
-        session.mount('http://', adapter_config)
-        session.mount('https://', adapter_config)
-        
-        # 尝试将 session 注入到 efinance 全局
-        # efinance 的 requests 调用可能会用到全局的 requests.Session
-        import efinance as ef  # type: ignore
-        if hasattr(ef, 'requests'):
-            ef.requests.Session = lambda: session
-        
-        _emit_diag_once(
-            "efinance_session_configured",
-            f"efinance Session 配置完成: timeout=({EFINANCE_CONNECT_TIMEOUT_SECONDS:.1f}s,{EFINANCE_READ_TIMEOUT_SECONDS:.1f}s), "
-            f"pool_size=5, User-Agent=iPhone"
-        )
-    except Exception as exc:
-        _emit_diag_once(
-            "efinance_session_config_error",
-            f"efinance Session 配置失败: {type(exc).__name__}: {exc}"
-        )
+        from efinance.shared import session
+    except ImportError:
+        return
+    session.headers.update({"User-Agent": EFINANCE_USER_AGENT})
+    if _should_bypass_proxy_for_fetch():
+        configure_direct_session(session)
 
 
 # ---------- 字体加载（带缓存）----------

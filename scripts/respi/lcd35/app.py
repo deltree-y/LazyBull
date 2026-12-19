@@ -64,7 +64,7 @@ def _data_worker(state: DisplayState, stop_event: threading.Event) -> None:
     _emit_diag_once("data_worker_start", "数据线程已启动")
     _emit_diag_once(
         "fetch_proxy_mode_once",
-        "抓数代理模式: "
+        "TuShare HTTPS 直连，efinance/AKShare 代理模式: "
         f"bypass={_should_bypass_proxy_for_fetch()} "
         "(可用 LAZYBULL_FETCH_BYPASS_PROXY=0 关闭)",
         stderr=False,

@@ -123,6 +123,20 @@ cp .env.example .env
 # 获取token: https://tushare.pro/register
 ```
 
+### 国内数据源直连
+
+国内数据下载默认直连，无需修改 PowerShell、系统代理或手工设置 `NO_PROXY`。
+纸面交易、钉钉指令触发的补数、原始数据下载和树莓派 LCD 均适用。TuShare 客户端的
+初始化日志会显示网络模式。钉钉消息发送和 SMB 读取仍用原有配置。
+
+- TuShare 正式 HTTPS、申万、巨潮资讯和农业农村部等公开资料使用专用直连会话。
+  直连失败按各接口原有规则重试或报错，不自动切回代理。
+- 旧版 TuShare SDK 和树莓派行情 SDK 在调用期间临时补充数据域名例外，并在最后一个并发调用退出时恢复。
+  树莓派盘中持仓主用 efinance，AKShare 补充股票、ETF 和指数行情，盘后及周期图使用 TuShare。
+- 仅在确实需要代理时，旧版 TuShare SDK 可用 `LAZYBULL_DOWNLOAD_BYPASS_PROXY=0`，
+  树莓派 efinance 和 AKShare 可用 `LAZYBULL_FETCH_BYPASS_PROXY=0`，重新启动相应进程后生效。
+  这两个兼容开关不改变上述专用直连会话。
+
 ### 运行示例
 
 LazyBull 提供三种数据处理模式，适应不同使用场景：
@@ -501,8 +515,7 @@ python scripts/v2_p4/t5_daily_driver.py --mode shadow --trade-date <真实交易
 - Q11-SIM / SHADOW_SIM / SLA-SIM 只在用户明确批准时使用：分别替代旧链连续 10 日重启、
   10 日三臂影子与逐日墙钟，均不覆盖 live 网络/实时钟证据，也不能替代门 7 真实演练、
   门 8 全量/收口或生产切换授权。
-- TuShare/AKShare 抓数时必须临时关闭代理；`download_raw` 与 `daily_data_coordinator` 默认清除
-  `HTTP(S)_PROXY/ALL_PROXY` 并设置 `NO_PROXY=*`，如需保留代理可显式设 `LAZYBULL_DOWNLOAD_BYPASS_PROXY=0`。
+- 数据协调器沿用[国内数据源直连](#国内数据源直连)规则。
 - 三臂首次初始化由 `t5_three_arm.prepare_three_arms` 完成：legacy 两臂复制冻结源，v2 臂复用
   `t5_migration.migrate_isolated`（staging → 校验 → 发布），初始化记录见
   `data/paper_shadow/<RUN_ID>/arms/arms_initialized.json`。已初始化后只核对身份与完整代，不重迁/不重锚。

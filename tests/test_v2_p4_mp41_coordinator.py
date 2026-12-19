@@ -118,16 +118,28 @@ def test_cs_infer_builder_flags_match_legacy_runner(tmp_path: Path) -> None:
     assert builder.horizon == 20
 
 
-def test_bypass_proxy_clears_process_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Windows 环境变量名大小写不敏感：统一用大写键断言
-    monkeypatch.setenv("HTTP_PROXY", "http://192.168.1.21:18081")
-    monkeypatch.setenv("HTTPS_PROXY", "http://192.168.1.21:18081")
-    removed = coord._bypass_proxy()
-    assert {"HTTP_PROXY", "HTTPS_PROXY"}.issubset(set(removed))
+def test_cs_infer_keeps_proxy_for_other_services(monkeypatch, tmp_path: Path) -> None:
     import os
+    from types import SimpleNamespace
 
-    assert "HTTP_PROXY" not in os.environ
-    assert "HTTPS_PROXY" not in os.environ
+    from src.lazybull.common import config
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.local:8080")
+    monkeypatch.setenv("NO_PROXY", "internal.local")
+    monkeypatch.setattr(coord.socket, "setdefaulttimeout", lambda _: None)
+    monkeypatch.setattr(config, "get_config", lambda: None)
+
+    class StopBeforeRead(Exception):
+        pass
+
+    def stop():
+        raise StopBeforeRead
+
+    monkeypatch.setattr(coord, "load_calendar", stop)
+    with pytest.raises(StopBeforeRead):
+        coord.stage_cs_infer("r", SimpleNamespace(), tmp_path / "unused")
+    assert os.environ["HTTPS_PROXY"] == "http://proxy.local:8080"
+    assert os.environ["NO_PROXY"] == "internal.local"
 
 
 def test_main_overwrites_stale_dry_run_marker(monkeypatch, tmp_path: Path) -> None:
@@ -160,8 +172,13 @@ def test_parse_args_all_expands_and_rejects_unknown() -> None:
         coord._parse_args(["--stages", "nope", "--run-id", "r1"])
 
 
-def test_stage_order_covers_registered_stages() -> None:
-    assert set(coord.STAGE_ORDER) == set(coord.STAGE_FUNCS)
+def test_stage_order_separates_value_day_from_legacy_all() -> None:
+    """价值袖独立日更必须显式指定，旧链 all 不能额外触发取数。"""
+    assert "value_day" not in coord.STAGE_ORDER
+    assert set(coord.STAGE_ORDER) | {"value_day"} == set(coord.STAGE_FUNCS)
+    args = coord._parse_args(["--stages", "value_day", "--run-id", "r1"])
+    assert args.stages == "value_day"
+    assert coord.STAGE_FUNCS["value_day"] is coord.stage_value_day
     assert coord.FROZEN_CS_TRAIN_THROUGH < coord.FROZEN_PANEL_THROUGH
 
 

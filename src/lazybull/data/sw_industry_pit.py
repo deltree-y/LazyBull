@@ -21,6 +21,8 @@ import pandas as pd
 import requests
 from loguru import logger
 
+from ..common.data_network import domestic_request
+
 SW_HISTORY_URL = "https://www.swsresearch.com/swindex/pdf/SwClass2021/StockClassifyUse_stock.xls"
 SW_VERSION_CUTOVER = "20210730"
 SW_SRC_SW2014 = "SW2014"
@@ -107,13 +109,13 @@ def fetch_history_raw(
     降级事实必须由调用方登记（返回 ``DataFrame.attrs["tls_verified"]``）。
     """
     try:
-        resp = requests.get(url, headers=_HEADERS, timeout=timeout, verify=verify)
+        resp = domestic_request("GET", url, headers=_HEADERS, timeout=timeout, verify=verify)
         tls_verified = verify
     except requests.exceptions.SSLError as exc:
         if not verify:
             raise RuntimeError(f"申万历史分类下载失败（TLS）：{url}") from exc
         logger.warning(f"申万官网证书链不完整，降级为不校验证书重试（仅限该只读下载）：{exc}")
-        resp = requests.get(url, headers=_HEADERS, timeout=timeout, verify=False)
+        resp = domestic_request("GET", url, headers=_HEADERS, timeout=timeout, verify=False)
         tls_verified = False
 
     if resp.status_code != 200 or len(resp.content) < 1024:

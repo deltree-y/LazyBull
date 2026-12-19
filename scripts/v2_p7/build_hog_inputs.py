@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -21,6 +22,11 @@ import requests
 from bs4 import BeautifulSoup
 
 ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
+
+from src.lazybull.common.data_network import domestic_request  # noqa: E402
+
 BASE_URL = "https://xmsyj.moa.gov.cn/jcyj/"
 API_URL = "https://api.so-gov.cn/query/"
 
@@ -149,14 +155,14 @@ def collect(output: Path, *, max_seconds: float = 1100, catalog_cache: Path | No
                 content = cached.read_bytes()
                 path.write_bytes(content)
                 return content
-        response = requests.get(url, timeout=25)
+        response = domestic_request("GET", url, timeout=25)
         response.raise_for_status()
         path.write_bytes(response.content)
         return response.content
 
     def query(endpoint: str, params: dict, path: Path) -> dict:
         guard()
-        response = requests.post(API_URL + endpoint, data=params, timeout=25)
+        response = domestic_request("POST", API_URL + endpoint, data=params, timeout=25)
         response.raise_for_status()
         path.write_bytes(response.content)
         value = response.json()
