@@ -750,6 +750,18 @@ def _reuse_value_base(
 
     import pyarrow.parquet as pq
 
+    # 已发布普通截面由整日回执固定，行业特例由 base_feature_ref 固定。
+    # 财务和公告补录在 build_value_inputs 按可见时钟重算，不覆盖已验签的基础输入。
+    if published and visible_digest is None:
+        from hashlib import file_digest
+
+        receipt = root / "features/value_daily_ready" / f"{day}.json"
+        pins = json.loads(receipt.read_bytes())["daily_identities"]
+        with destination.open("rb") as stream:
+            actual = file_digest(stream, "sha256").hexdigest()
+        if pins.get(destination.relative_to(root).as_posix()) != actual:
+            raise ValueError(f"A2.0 {day} 已发布基础截面摘要不符 {destination}")
+        return destination
     if not destination.is_file():
         return None
     schema = pq.read_schema(destination)

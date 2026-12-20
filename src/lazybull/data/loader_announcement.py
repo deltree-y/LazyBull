@@ -131,6 +131,29 @@ def load_report_versions(root: Path, family: str, fields: list[str]) -> pd.DataF
 _ReportState = TypeVar("_ReportState")
 
 
+def _complete_observed_cashflow(parts: list[pd.DataFrame]) -> pd.DataFrame:
+    """仅在观察日之后补齐供应商同版空字段。相异的非空值仍由修订规则隔离。"""
+    rows = pd.concat(parts, ignore_index=True)
+    keys = [
+        "ts_code", "end_date", "ann_date", "f_ann_date", "report_type", "comp_type", "update_flag"
+    ]
+    if not set(keys).issubset(rows):
+        return rows
+    first_observed = len(parts[0])
+    for field in ("free_cashflow", "net_profit"):
+        if field not in rows:
+            continue
+        seen = rows.iloc[first_observed:].dropna(subset=[field])
+        if seen.empty:
+            continue
+        unique = seen.groupby(keys, dropna=False)[field].agg(["first", "nunique"])
+        fills = unique.loc[unique["nunique"].eq(1), "first"]
+        missing = rows[field].isna()
+        index = pd.MultiIndex.from_frame(rows.loc[missing, keys])
+        rows.loc[missing, field] = fills.reindex(index).to_numpy()
+    return rows
+
+
 def report_state_by_observation(
     root: Path, family: str, fields: list[str], prepare: Callable[[pd.DataFrame], _ReportState]
 ) -> Callable[[str], _ReportState]:
@@ -147,7 +170,12 @@ def report_state_by_observation(
         if len(parts) == 1:
             return prepare(parts[0])
         # 同一个供应商版本可以在多次复查中出现；同批相异版本仍交给原修订规则。
-        return prepare(pd.concat(parts, ignore_index=True).drop_duplicates(ignore_index=True))
+        rows = (
+            _complete_observed_cashflow(parts)
+            if family == "cashflow"
+            else pd.concat(parts, ignore_index=True)
+        )
+        return prepare(rows.drop_duplicates(ignore_index=True))
 
     def at(day: str) -> _ReportState:
         return snapshot(bisect_left(days, day))

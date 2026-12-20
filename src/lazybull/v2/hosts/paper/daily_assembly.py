@@ -129,6 +129,7 @@ from src.lazybull.v2.hosts.paper.coverage_gate import (  # noqa: F401 —— re-
     evaluate_coverage,
 )
 from src.lazybull.v2.hosts.paper.readiness_evidence import value_ranking_note
+from src.lazybull.v2.hosts.paper.value_cache import paper_inputs
 from src.lazybull.v2.store.data_store import PanelDataStore
 
 #: 精确列级生产者：输入当日日期与当前特征帧，返回与该帧索引完全对齐的 Series；
@@ -960,7 +961,9 @@ def _assemble_ranked_day(
     note = "A2.0 结构化资格与模型输入"
     if not gaps:
         try:
-            inputs = store.load_value_inputs(day, model.input_columns)
+            inputs = paper_inputs(store, day, model) if live else store.load_value_inputs(
+                day, model.input_columns
+            )
             rows = len(inputs)
             required = pd.Index(["trade_date", "ts_code", *model.input_columns])
             missing_columns = required.difference(inputs.columns, sort=False).tolist()

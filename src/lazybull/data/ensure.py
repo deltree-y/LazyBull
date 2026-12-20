@@ -699,6 +699,7 @@ def ensure_value_day(
     industry_now: Callable[[], pd.Timestamp] | None = None,
 ) -> Path:
     """Bot 和数据协调器共用日更入口；完成结构化来源更新后发布该日资料回执。"""
+    from src.lazybull.data.cashflow_refresh import refresh_empty_cashflow
     from src.lazybull.data.market_history import market_calendar
     from src.lazybull.data.structured_sync import (
         EVENT_APIS,
@@ -723,6 +724,7 @@ def ensure_value_day(
         if receipt.is_file():
             result = _check_or_patch_value_receipt(root, receipt, day, client, codes)
             _retry_degraded_industry(root, receipt, day, client, industry_now)
+            refresh_empty_cashflow(root, day, client, json.loads(receipt.read_bytes())["industry"])
             return result
         storage = Storage(root_path=str(root))
         if client is None:
@@ -747,6 +749,8 @@ def ensure_value_day(
         clock = {"now": industry_now} if industry_now is not None else {}
         industry = sync_industry(root, client, day=day, sessions=calendar, **clock)
         _prepare_value_base(root, day, industry)
+        if "cashflow" not in observed_revisions:
+            refresh_empty_cashflow(root, day, client, industry)
         details: Dict[str, Any] = {
             "day": day,
             "daily": market,
