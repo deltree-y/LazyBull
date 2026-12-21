@@ -44,6 +44,10 @@ UNIQUE_STOCK = {
 }
 
 
+class MarketDataValidationError(ValueError):
+    """日表缺少记录或交易日期不符，附数据来源和处理提示。"""
+
+
 def _schema_path(raw: Path, family: str) -> Path:
     path = raw / f"{family}.parquet"
     if path.is_file():
@@ -162,10 +166,19 @@ def sync_market(
             )
             # 最新分区整列为空时该列类型可能是 null，须按本日真实取值确定类型。
             pending[family] = (path, _typed_schema(schema, frame), frame)
-        if not frame.trade_date.eq(day).fillna(False).all() or (
-            frame.empty and family not in EMPTY_ALLOWED
-        ):
-            raise ValueError(f"A2.0 {family} {day} 的交易日或行数不符")
+        label = "筹码成本和胜率（cyq_perf）" if family == "cyq_perf" else family
+        if frame.empty and family not in EMPTY_ALLOWED:
+            detail = (
+                "TuShare 暂未返回数据，请待数据更新后重试"
+                if family in pending
+                else f"本地分区为空，请核查 {path} 后重试"
+            )
+            raise MarketDataValidationError(f"{day} {label} 数据未就绪。{detail}。")
+        if not frame.trade_date.eq(day).fillna(False).all():
+            source = "TuShare" if family in pending else f"本地分区 {path}"
+            raise MarketDataValidationError(
+                f"{day} {label} 的交易日期不符，请核查数据来源（{source}）。"
+            )
         if family in UNIQUE_STOCK and (frame.ts_code.isna().any() or not frame.ts_code.is_unique):
             raise ValueError(f"A2.0 {family} {day} 的证券主键冲突")
         if family in {"daily", "daily_basic", "adj_factor"}:

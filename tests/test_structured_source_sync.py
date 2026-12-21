@@ -152,6 +152,45 @@ def test_full_paper_market_keeps_quoted_security_coverage_check(tmp_path, sparse
         structured_sync.sync_market(tmp_path, object(), day)
 
 
+@pytest.mark.parametrize(
+    ("saved_locally", "empty", "message"),
+    [
+        (False, True, "TuShare 暂未返回数据，请待数据更新后重试"),
+        (False, False, "交易日期不符，请核查数据来源（TuShare）"),
+        (True, True, "本地分区为空，请核查"),
+        (True, False, "交易日期不符，请核查数据来源（本地分区"),
+    ],
+)
+def test_required_market_day_reports_data_source(tmp_path, saved_locally, empty, message):
+    day, prior_day = "20261221", "20261218"
+    path = day_path(tmp_path, "raw/cyq_perf", day)
+    prior = day_path(tmp_path, "raw/cyq_perf", prior_day)
+    prior.parent.mkdir(parents=True)
+    prior_frame = pd.DataFrame({"ts_code": ["600000.SH"], "trade_date": [prior_day]})
+    prior_frame.to_parquet(prior, index=False)
+    invalid_frame = prior_frame.iloc[:0] if empty else prior_frame
+    client = TushareClient.__new__(TushareClient)
+
+    def query(api, *, trade_date, offset, **kwargs):
+        assert not saved_locally
+        assert (api, trade_date) == ("cyq_perf", day)
+        return invalid_frame.iloc[offset:]
+
+    client.query = query
+    if saved_locally:
+        invalid_frame.to_parquet(path, index=False)
+        original = path.read_bytes()
+
+    with pytest.raises(structured_sync.MarketDataValidationError, match=message) as error:
+        structured_sync.sync_market(tmp_path, client, day, families=("cyq_perf",))
+
+    assert "20261221 筹码成本和胜率（cyq_perf）" in str(error.value)
+    if saved_locally:
+        assert path.read_bytes() == original
+    else:
+        assert not path.exists()
+
+
 def test_rejected_download_leaves_missing_day_retryable(tmp_path, sparse_adjustments):
     day, factors = sparse_adjustments
     sources = {}

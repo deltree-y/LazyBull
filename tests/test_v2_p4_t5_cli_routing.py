@@ -14,6 +14,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import bot_service, paper_trade  # noqa: E402
+from src.lazybull.data.structured_sync import MarketDataValidationError  # noqa: E402
+
+
+MARKET_GAP = (
+    "20261221 筹码成本和胜率（cyq_perf）数据未就绪。"
+    "TuShare 暂未返回数据，请待数据更新后重试。"
+)
 
 
 def test_run_main_v2_never_creates_legacy_runtime(monkeypatch) -> None:
@@ -34,6 +41,28 @@ def test_run_main_v2_never_creates_legacy_runtime(monkeypatch) -> None:
         SimpleNamespace(trade_date="20261030", engine_mode="v2", model_version=24022)
     )
     assert called == [("20261030", 24022)]
+
+
+def test_cli_run_v2_reports_market_gap_and_exits_unsuccessfully(monkeypatch) -> None:
+    def run_day(day: str, model_version: int | None) -> None:
+        assert day == "next" and model_version is None
+        raise MarketDataValidationError(MARKET_GAP)
+
+    monkeypatch.setattr(sys, "argv", ["paper_trade.py", "run", "--trade-date", "next"])
+    monkeypatch.setattr(paper_trade, "get_config", lambda: None)
+    monkeypatch.setattr(paper_trade, "setup_logger", lambda **kwargs: None)
+    monkeypatch.setattr(paper_trade, "_resolve_cli_engine", lambda args: "v2")
+    monkeypatch.setattr(paper_trade, "run_v2_day", run_day)
+    messages = []
+    sink = paper_trade.logger.add(messages.append, level="ERROR", format="{message}")
+    try:
+        with pytest.raises(SystemExit) as error:
+            paper_trade.main()
+    finally:
+        paper_trade.logger.remove(sink)
+
+    assert error.value.code == 1
+    assert [str(message).strip() for message in messages] == [f"纸面交易未执行。{MARKET_GAP}"]
 
 
 def test_run_main_default_legacy_calls_guard_and_runtime(monkeypatch) -> None:
@@ -101,6 +130,27 @@ def test_bot_execute_trade_v2_uses_paper_host(monkeypatch) -> None:
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("不得走 legacy")),
     )
     assert bot_service.execute_trade("20261030") == ("v2完成", "20261030")
+
+
+def test_bot_trade_reports_market_gap_without_traceback(monkeypatch) -> None:
+    def execute(day: str, progress_callback) -> None:
+        assert day == "20261221"
+        raise MarketDataValidationError(MARKET_GAP)
+
+    replies = []
+    stopped = []
+    reporter = SimpleNamespace(
+        start=lambda: None, update=lambda _: None, stop=lambda: stopped.append(True)
+    )
+    handler = SimpleNamespace(_safe_reply=lambda text, _: replies.append(text))
+    monkeypatch.setattr(bot_service, "execute_trade", execute)
+    monkeypatch.setattr(bot_service, "ProgressReporter", lambda *args, **kwargs: reporter)
+    monkeypatch.setattr(bot_service, "_is_ah_intraday_now", lambda: False)
+
+    bot_service.SimpleHandler.handle_trade(handler, ["20261221"], object())
+
+    assert stopped == [True]
+    assert len(replies) == 2 and replies[-1] == f"纸面交易未执行。{MARKET_GAP}"
 
 
 def test_bot_execute_trade_default_legacy_keeps_formatter(monkeypatch) -> None:

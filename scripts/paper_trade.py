@@ -36,6 +36,7 @@ from src.lazybull.common.logger import setup_logger
 from src.lazybull.common.print_table import format_row
 from src.lazybull.common.trading_config import TradingConfig, add_trading_args
 from src.lazybull.data import DataLoader, Storage
+from src.lazybull.data.structured_sync import MarketDataValidationError
 from src.lazybull.paper import (
     PaperStorage,
     PaperTradingRunner,
@@ -166,7 +167,7 @@ def run_config(args):
     logger.info("=" * 80)
 
 
-def run_main(args):
+def run_main(args: argparse.Namespace) -> None:
     """运行命令：自动编排执行各项动作"""
     logger.info("=" * 80)
     logger.info("纸面交易自动运行")
@@ -174,7 +175,11 @@ def run_main(args):
     logger.info(f"交易日期: {args.trade_date}")
 
     if _is_v2(args):
-        result = run_v2_day(args.trade_date, model_version=args.model_version)
+        try:
+            result = run_v2_day(args.trade_date, model_version=args.model_version)
+        except MarketDataValidationError as exc:
+            logger.error("纸面交易未执行。{}", exc)
+            raise SystemExit(1) from None
         for line in result.push_text.splitlines():
             logger.info(line)
         logger.info(format_v2_positions(

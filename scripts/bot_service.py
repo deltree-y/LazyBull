@@ -26,6 +26,7 @@ import pandas as pd
 
 from src.lazybull.common.config import get_data_root, get_paper_root
 from src.lazybull.data import DataLoader, Storage
+from src.lazybull.data.structured_sync import MarketDataValidationError
 from src.lazybull.paper import (
     PaperStorage,
     execute_trade_workflow,
@@ -418,6 +419,9 @@ class SimpleHandler(dts.AsyncChatbotHandler):
             elapsed = time.monotonic() - start
             result_text += f"\n\n(耗时: {elapsed:.0f}秒)"
             self._safe_reply_markdown("交易结果", result_text, incoming)
+        except MarketDataValidationError as exc:
+            reporter.stop()
+            self._safe_reply(f"纸面交易未执行。{exc}", incoming)
         except Exception as e:
             reporter.stop()
             elapsed = time.monotonic() - start
