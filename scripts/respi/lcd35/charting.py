@@ -670,7 +670,11 @@ def _upsert_intraday_chart(
     if csi800_pct is None:
         csi800_pct = shenzhen_pct
     trade_date = point_time.strftime("%Y%m%d")
-    if chart_data is None or chart_data.get('trade_date') != trade_date:
+    existing_date = str(chart_data.get('trade_date', '')) if isinstance(chart_data, dict) else ''
+    if existing_date > trade_date:
+        # 已持有更晚交易日的图：不允许被更早交易日的点覆盖（防止回退快照清空当日历史）
+        return chart_data
+    if chart_data is None or existing_date != trade_date:
         chart_data = _empty_intraday_chart(trade_date)
 
     slot_indices = list(chart_data.get('slot_indices', []))
@@ -833,26 +837,8 @@ def _normalize_intraday_chart(chart_data: object, trade_date: Optional[str] = No
     )
 
 
-def _save_intraday_chart(chart_data: Optional[dict]) -> None:
-    """将当日日内图历史点持久化到 data/paper/state。"""
-    normalized = _normalize_intraday_chart(chart_data)
-    if normalized is None:
-        return
-
-    state_dir = _get_intraday_chart_state_dir()
-    state_dir.mkdir(parents=True, exist_ok=True)
-    file_path = _get_intraday_chart_state_path(normalized['trade_date'])
-    tmp_path = file_path.with_suffix(".json.tmp")
-    with open(tmp_path, 'w', encoding='utf-8') as f:
-        json.dump(normalized, f, ensure_ascii=False, indent=2)
-    tmp_path.replace(file_path)
-
-
-def _load_intraday_chart(now: Optional[datetime] = None) -> Optional[dict]:
-    """读取当日日内图历史点，脚本重启后可续接。"""
-    current_dt = now or datetime.now()
-    trade_date = current_dt.strftime("%Y%m%d")
-    file_path = _get_intraday_chart_state_path(trade_date)
+def _read_intraday_chart_file(file_path: Path, trade_date: str) -> Optional[dict]:
+    """读取指定交易日的日内图持久化文件并规范化。"""
     if not file_path.exists():
         return None
 
@@ -865,6 +851,37 @@ def _load_intraday_chart(now: Optional[datetime] = None) -> Optional[dict]:
     return _normalize_intraday_chart(payload, trade_date=trade_date)
 
 
+def _save_intraday_chart(chart_data: Optional[dict]) -> None:
+    """将当日日内图历史点持久化到 data/paper/state。"""
+    normalized = _normalize_intraday_chart(chart_data)
+    if normalized is None:
+        return
+
+    state_dir = _get_intraday_chart_state_dir()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    file_path = _get_intraday_chart_state_path(normalized['trade_date'])
+    existing = _read_intraday_chart_file(file_path, normalized['trade_date'])
+    if existing is not None and len(existing.get('dates', [])) > len(normalized.get('dates', [])):
+        _trace_diag(
+            "跳过日内图保存: 已有历史点数更多 "
+            f"trade_date={normalized['trade_date']}, "
+            f"existing={len(existing.get('dates', []))}, "
+            f"new={len(normalized.get('dates', []))}"
+        )
+        return
+    tmp_path = file_path.with_suffix(".json.tmp")
+    with open(tmp_path, 'w', encoding='utf-8') as f:
+        json.dump(normalized, f, ensure_ascii=False, indent=2)
+    tmp_path.replace(file_path)
+
+
+def _load_intraday_chart(now: Optional[datetime] = None) -> Optional[dict]:
+    """读取当日日内图历史点，脚本重启后可续接。"""
+    current_dt = now or datetime.now()
+    trade_date = current_dt.strftime("%Y%m%d")
+    return _read_intraday_chart_file(_get_intraday_chart_state_path(trade_date), trade_date)
+
+
 def _select_chart_data(
     cycle_chart_data: Optional[dict],
     intraday_chart_data: Optional[dict],
@@ -873,7 +890,10 @@ def _select_chart_data(
     """根据当前时段选择显示周期图或盘中图。"""
     current_dt = now or datetime.now()
     if _should_show_intraday_chart(cycle_chart_data, intraday_chart_data, current_dt):
-        return intraday_chart_data
+        if _has_intraday_chart_for_today(intraday_chart_data, current_dt):
+            return intraday_chart_data
+        # 盘内尚无当日采样点：用空日内图占位，明确处于分时模式
+        return _empty_intraday_chart(current_dt.strftime("%Y%m%d"))
     return cycle_chart_data
 
 
@@ -955,12 +975,16 @@ def _should_show_intraday_chart(
     intraday_chart_data: Optional[dict],
     now: Optional[datetime] = None,
 ) -> bool:
-    """判断当前是否应继续显示日内图。"""
+    """判断当前是否应显示日内图。
+
+    盘内（交易日 9:30-15:00）固定显示日内图，尚无当日采样点时由空日内图占位，
+    不回退到上一交易日的周期图；收盘后到周期图补齐当日之前继续保留日内图。
+    """
     current_dt = now or datetime.now()
-    if not _has_intraday_chart_for_today(intraday_chart_data, current_dt):
-        return False
     if _is_intraday_chart_window(current_dt):
         return True
+    if not _has_intraday_chart_for_today(intraday_chart_data, current_dt):
+        return False
     if not _is_trade_day(current_dt, allow_load=True):
         return False
 
@@ -1141,43 +1165,6 @@ def _get_data_worker_wait_seconds(
     if seconds_to_boundary <= 0:
         return 1.0
     return min(wait_seconds, max(1.0, seconds_to_boundary))
-
-
-def _get_snapshot_quote_time(snapshot: Optional[dict]) -> Optional[datetime]:
-    """从实时快照中解析行情时间，优先用于收盘后补齐最后一格。"""
-    if snapshot is None:
-        return None
-
-    trade_date = str(snapshot.get('current_date', '')).strip()
-    if len(trade_date) != 8 or not trade_date.isdigit():
-        return None
-
-    rt_df = snapshot.get('quotes')
-    if rt_df is None or rt_df.empty:
-        return None
-
-    quote_time_text = ''
-    for _, row in rt_df.iterrows():
-        candidate = str(row.get('TIME', row.get('time', ''))).strip()
-        if candidate:
-            quote_time_text = candidate[:8]
-            break
-
-    if not quote_time_text:
-        return None
-
-    for fmt in ("%Y%m%d %H:%M:%S", "%Y%m%d %H:%M"):
-        try:
-            point_time = datetime.strptime(f"{trade_date} {quote_time_text}", fmt)
-            break
-        except ValueError:
-            point_time = None
-    if point_time is None:
-        return None
-
-    if not (INTRADAY_WINDOW_START <= point_time.time() <= INTRADAY_WINDOW_END):
-        return None
-    return point_time
 
 
 # ---------- 背光控制 ----------

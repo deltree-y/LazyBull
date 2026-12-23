@@ -2232,6 +2232,19 @@ def test_select_chart_data_switches_by_intraday_window(monkeypatch):
     )["mode"] == "cycle"
 
 
+def test_select_chart_data_uses_empty_intraday_placeholder_in_trading_window(monkeypatch):
+    module = _load_module()
+    cycle_chart = {"mode": "cycle", "dates": ["20261222"]}
+    point_time = datetime(2026, 12, 23, 9, 31, 0)
+    monkeypatch.setattr(module, "_is_intraday_chart_window", lambda now=None: True)
+
+    selected = module._select_chart_data(cycle_chart, None, point_time)
+
+    assert selected["mode"] == "intraday"
+    assert selected["trade_date"] == "20261223"
+    assert selected["dates"] == []
+
+
 def test_select_chart_data_keeps_intraday_after_close_until_cycle_updates(monkeypatch):
     module = _load_module()
 
@@ -2303,11 +2316,134 @@ def test_build_intraday_chart_uses_snapshot_quote_time_after_close(monkeypatch):
             ),
         },
         point_time=None,
+        now=datetime(2026, 4, 7, 15, 5, 0),
     )
 
     assert chart is not None
     assert chart["slot_indices"] == [module.INTRADAY_SLOT_COUNT - 1]
     assert chart["dates"] == ["15:00"]
+
+
+def test_build_intraday_chart_ignores_previous_day_fallback_snapshot(monkeypatch):
+    module = _load_module()
+    morning_chart = module._upsert_intraday_chart(
+        None,
+        datetime(2026, 12, 23, 10, 0, 0),
+        index_pct=0.1,
+        shenzhen_pct=0.2,
+        portfolio_pct=0.3,
+        csi800_pct=0.15,
+    )
+    monkeypatch.setattr(
+        module,
+        "_fetch_realtime_index_pcts",
+        lambda snapshot=None: {
+            module.SHANGHAI_INDEX_CODE: 0.4,
+            module.SHENZHEN_INDEX_CODE: 0.5,
+        },
+    )
+    monkeypatch.setattr(module, "_compute_holdings_intraday_pct", lambda snapshot: 0.6)
+
+    updated = module._build_intraday_chart(
+        morning_chart,
+        {
+            "current_date": "20261222",
+            "quote_source": "D",
+            "positions": {"000001.SZ": SimpleNamespace(shares=100)},
+            "quotes": pd.DataFrame(
+                [
+                    {"TS_CODE": "000001.SZ", "PRICE": 11.0, "PRE_CLOSE": 10.0, "TIME": "15:00:00"}
+                ]
+            ),
+        },
+        now=datetime(2026, 12, 23, 13, 5, 0),
+    )
+
+    assert updated is morning_chart
+    assert updated["trade_date"] == "20261223"
+    assert updated["dates"] == ["10:00"]
+
+
+def test_build_intraday_chart_skips_quote_time_in_future(monkeypatch):
+    module = _load_module()
+    monkeypatch.setattr(
+        module,
+        "_fetch_realtime_index_pcts",
+        lambda snapshot=None: {
+            module.SHANGHAI_INDEX_CODE: 0.1,
+            module.SHENZHEN_INDEX_CODE: 0.2,
+            module.CSI800_INDEX_CODE: 0.15,
+        },
+    )
+    monkeypatch.setattr(module, "_compute_holdings_intraday_pct", lambda snapshot: 0.3)
+
+    chart = module._build_intraday_chart(
+        None,
+        {
+            "current_date": "20261223",
+            "quote_source": "E",
+            "positions": {"000001.SZ": SimpleNamespace(shares=100)},
+            "quotes": pd.DataFrame(
+                [
+                    {"TS_CODE": "000001.SZ", "PRICE": 11.0, "PRE_CLOSE": 10.0, "TIME": "15:00:00"}
+                ]
+            ),
+        },
+        now=datetime(2026, 12, 23, 9, 31, 0),
+    )
+
+    assert chart is None
+
+
+def test_upsert_intraday_chart_does_not_override_newer_trade_date():
+    module = _load_module()
+    chart = module._upsert_intraday_chart(
+        None,
+        datetime(2026, 12, 23, 10, 0, 0),
+        index_pct=0.1,
+        shenzhen_pct=0.2,
+        portfolio_pct=0.3,
+    )
+
+    downgraded = module._upsert_intraday_chart(
+        chart,
+        datetime(2026, 12, 22, 15, 0, 0),
+        index_pct=0.4,
+        shenzhen_pct=0.5,
+        portfolio_pct=0.6,
+    )
+
+    assert downgraded is chart
+    assert downgraded["trade_date"] == "20261223"
+
+
+def test_save_intraday_chart_does_not_shrink_existing_points(tmp_path, monkeypatch):
+    module = _load_module()
+    monkeypatch.setattr(module, "project_root", tmp_path)
+
+    full = None
+    for hour, minute in [(9, 35), (10, 0), (10, 30)]:
+        full = module._upsert_intraday_chart(
+            full,
+            datetime(2026, 4, 7, hour, minute),
+            index_pct=0.5,
+            shenzhen_pct=0.4,
+            portfolio_pct=0.8,
+        )
+    module._save_intraday_chart(full)
+
+    partial = module._upsert_intraday_chart(
+        None,
+        datetime(2026, 4, 7, 14, 0),
+        index_pct=0.5,
+        shenzhen_pct=0.4,
+        portfolio_pct=0.8,
+    )
+    module._save_intraday_chart(partial)
+
+    restored = module._load_intraday_chart(now=datetime(2026, 4, 7, 15, 0, 0))
+    assert restored is not None
+    assert restored["dates"] == ["09:35", "10:00", "10:30"]
 
 
 def test_build_intraday_chart_keeps_refreshing_when_csi800_temporarily_missing(monkeypatch):

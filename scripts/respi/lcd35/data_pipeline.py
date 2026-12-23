@@ -726,14 +726,83 @@ def _compute_holdings_intraday_pct(snapshot: Optional[dict]) -> Optional[float]:
     )
 
 
+def _get_snapshot_quote_time(snapshot: Optional[dict]) -> Optional[datetime]:
+    """从实时快照中解析行情时间，优先用于收盘后补齐最后一格。"""
+    if snapshot is None:
+        return None
+
+    trade_date = str(snapshot.get('current_date', '')).strip()
+    if len(trade_date) != 8 or not trade_date.isdigit():
+        return None
+
+    rt_df = snapshot.get('quotes')
+    if rt_df is None or rt_df.empty:
+        return None
+
+    quote_time_text = ''
+    for _, row in rt_df.iterrows():
+        candidate = str(row.get('TIME', row.get('time', ''))).strip()
+        if candidate:
+            quote_time_text = candidate[:8]
+            break
+
+    if not quote_time_text:
+        return None
+
+    for fmt in ("%Y%m%d %H:%M:%S", "%Y%m%d %H:%M"):
+        try:
+            point_time = datetime.strptime(f"{trade_date} {quote_time_text}", fmt)
+            break
+        except ValueError:
+            point_time = None
+    if point_time is None:
+        return None
+
+    if not (INTRADAY_WINDOW_START <= point_time.time() <= INTRADAY_WINDOW_END):
+        return None
+    return point_time
+
+
 def _build_intraday_chart(
     chart_data: Optional[dict],
     snapshot: Optional[dict],
     point_time: Optional[datetime] = None,
+    now: Optional[datetime] = None,
 ) -> Optional[dict]:
-    """基于上证/深证/中证800实时涨跌与持仓股当日实时涨跌构建盘中图。"""
-    current_time = point_time or _get_snapshot_quote_time(snapshot) or datetime.now()
-    if snapshot is None or not _is_intraday_trading_time(current_time):
+    """基于上证/深证/中证800实时涨跌与持仓股当日实时涨跌构建盘中图。
+
+    只有当日实时快照可以追加当日采样点：日线/已发布估值回退快照属于上一交易日，
+    既不能当作今天的点，也不能把已累积的当日图中断成上一交易日的图。
+    """
+    if snapshot is None:
+        return chart_data
+
+    current_dt = now or datetime.now()
+    if point_time is not None:
+        current_time = point_time
+    else:
+        snapshot_date = str(snapshot.get('current_date', '')).strip()
+        if snapshot_date != current_dt.strftime("%Y%m%d"):
+            _trace_diag(
+                "盘中图跳过: 快照日期非当日 "
+                f"snapshot_date={snapshot_date or '-'}, "
+                f"now={current_dt.strftime('%Y%m%d')}, "
+                f"source={snapshot.get('quote_source', '-')}"
+            )
+            return chart_data
+        quote_time = _get_snapshot_quote_time(snapshot)
+        if quote_time is not None and quote_time > current_dt + timedelta(
+            seconds=INTRADAY_QUOTE_TIME_FUTURE_TOLERANCE_SECONDS
+        ):
+            _trace_diag(
+                "盘中图跳过: 快照行情时间晚于当前时间（疑似上一交易日残留） "
+                f"quote_time={quote_time.strftime('%H:%M:%S')}, "
+                f"now={current_dt.strftime('%H:%M:%S')}"
+            )
+            return chart_data
+        current_time = quote_time or current_dt
+
+    if not _is_intraday_trading_time(current_time):
         return chart_data
 
     index_pct_map = _fetch_realtime_index_pcts(snapshot)

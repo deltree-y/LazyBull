@@ -118,6 +118,7 @@ examples/               # 示例
 - `scripts/paper_trade.py`（t0/t1/real/config/positions 子命令）：T0 收盘后生成信号，T1 执行。
 - 数据自动补齐：`features/ensure.py` 链式 ensure_basic → ensure_clean → ensure_raw，自动补齐 daily/adj_factor/suspend/因子数据。
 - 账户展示契约：起始日解析与自然日复合年化**只允许**在 `paper/performance.py` 实现，禁止脚本复制公式。
+- LCD 日内图只接受当日实时快照（回退快照/非当日/未来时间跳过），当日图不被更早交易日或更少点数覆盖；盘中固定显示日内图（无点时空图占位），收盘后保留至周期图补齐当日再切换。
 - 钉钉机器人 `scripts/bot_service.py` 复用同一执行链路。
 
 ## 5. 构建与常用命令
