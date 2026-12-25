@@ -3,7 +3,7 @@
 链式指标统一调用 `v2/common/chain_metrics.py`，不另抄 CAGR/MDD 公式；
 `MDD_loss` 是最大回撤损失的正数形式（底层返回负数，这里统一取相反数）。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

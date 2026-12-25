@@ -9,7 +9,7 @@
 - 逐组写入 `unresolved` 审计（含全部变体原值），报告必须原样引用；
 - 未命中冲突的行一律不动；生产 `data/raw/dividend` 不被修改。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

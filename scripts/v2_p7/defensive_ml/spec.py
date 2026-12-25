@@ -3,7 +3,7 @@
 本模块是协议 `docs/experiments/p7_defensive_ml_protocol_20261117.md` 的机器镜像。
 改动任何会改变输出的数值都必须新 campaign；本模块只登记、不提供扫描入口。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

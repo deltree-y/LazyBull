@@ -25,7 +25,7 @@
 / ``2`` 设置错误（路径不存在、validation 目录已存在、``--attempt-id`` 形态非法等参数问题）。
 """
 
-# 复杂度豁免：阶段入口脚本（scripts/p6_report.py 不进生产训练链路，见 CLAUDE.md §7.5）
+# 复杂度豁免：阶段入口脚本（scripts/p6_report.py 不进生产训练链路，见 AGENTS.md §7.8）
 
 from __future__ import annotations
 

@@ -20,7 +20,7 @@ moneyflow/stk_limit/stock_st/margin_detail 未发布无占位日期的重试触�
 注意：本探针只对「数据已存在」的日期运行；对缺口日期运行会触发真实下载
 （属 M-P4-1 追平语义，不在本探针范围）。
 
-复杂度豁免依据：CLAUDE.md §7.5（阶段专用验收工具按临时开发文件处理）。
+复杂度豁免依据：AGENTS.md §7.8（阶段专用验收工具按临时开发文件处理）。
 """
 
 from __future__ import annotations

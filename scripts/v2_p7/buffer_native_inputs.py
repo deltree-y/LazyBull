@@ -4,7 +4,7 @@
 历史 panel 的 label_filtered 行域原样登记，禁止伪称完整 structural 截面。
 """
 
-# 复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.8）。
+# 复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 
 from __future__ import annotations
 

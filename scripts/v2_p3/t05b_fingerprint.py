@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# 复杂度豁免：P3 T5 验收专用工具（不入生产链路；CLAUDE §7.8 临时开发文件契约）。
+# 复杂度豁免：P3 T5 验收专用工具（不入生产链路；AGENTS.md §7.8 临时开发文件契约）。
 # 拆分计划：Stock Connect 闭市识别已拆出 t05b_stock_connect.py；score_model_fingerprint
 # 为验收脚本单入口，随工具退役/迁入正式链路前不再拆分，避免验收期行为漂移。
 """P3 T0.5b 确定性 spike / G-code 预测指纹工具（§7.1-0；序列化 §13.3.3-S1 冻结）。

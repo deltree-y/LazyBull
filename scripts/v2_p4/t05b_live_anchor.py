@@ -19,7 +19,7 @@
 （PaperRebalanceMixin._check_rebalance_day），以最小 harness 装配
 （paper_storage 注入隔离根、日历用合成桩），不改被测代码。
 
-复杂度豁免依据：CLAUDE.md §7.5（阶段专用验收工具按临时开发文件处理）。
+复杂度豁免依据：AGENTS.md §7.8（阶段专用验收工具按临时开发文件处理）。
 """
 
 from __future__ import annotations

@@ -17,7 +17,7 @@ TopK 明细**不用于私算正日占比**，只为验证“必须被忽略”�
 ``content_sha256`` 与逐文件 SHA 保证。
 """
 
-# 复杂度豁免：阶段专用语料脚本（scripts/v2_p6，不入生产链路，见 CLAUDE.md §7.5）
+# 复杂度豁免：阶段专用语料脚本（scripts/v2_p6，不入生产链路，见 AGENTS.md §7.8）
 
 from __future__ import annotations
 

@@ -10,7 +10,7 @@
 续期状态不属于生产 EngineState；export_buffer_state() 只作研究取证，不支持恢复续跑。
 """
 
-# 复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.8）。
+# 复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 
 from __future__ import annotations
 

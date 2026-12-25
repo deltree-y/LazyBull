@@ -7,7 +7,7 @@
 
     python -m scripts.v2_p7.defensive_ml.run --campaign defml60_v1_20261117 --stage readiness
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

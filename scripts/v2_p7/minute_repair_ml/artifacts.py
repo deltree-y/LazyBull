@@ -6,7 +6,7 @@
 raw 分钟块按协议 §5.3 采用**年分区 + 内容寻址**，落 `campaign/raw/stk_mins_5m/year=YYYY/`，
 可跨 run 只读复用（引用方必须逐个核验 SHA）；每 run 的 `artifacts/` 保存该 run 消费的引用清单。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

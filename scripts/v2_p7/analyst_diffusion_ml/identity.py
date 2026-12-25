@@ -7,7 +7,7 @@
   任何漂移都阻断（不静默接受）；
 - 模型与账户一律以 run 级发布件或 run 级摘要为准，不从可变的 campaign 目录取数。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

@@ -235,7 +235,7 @@ def _pending_full_declaration(*, reason: str) -> bytes:
         "status": "PENDING",
         "what": "pytest 全量回归",
         "reason": reason,
-        "rule": "复审通过前禁止运行全量 pytest（CLAUDE.md §7.6，2026-11-09 裁决）",
+        "rule": "复审通过前禁止运行全量 pytest（AGENTS.md §7.6，2026-11-09 裁决）",
         "note": "本文件不是运行日志；收口时必须用真实全量日志重新生成证据包",
     }
     return (json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode(
@@ -757,7 +757,7 @@ def _write_regression_files(
         (target / "pytest_full.txt").write_bytes(
             _pending_full_declaration(
                 reason=pending_full_reason
-                or "复审通过前禁止运行全量 pytest（CLAUDE.md §7.6，2026-11-09 裁决）"
+                or "复审通过前禁止运行全量 pytest（AGENTS.md §7.6，2026-11-09 裁决）"
             )
         )
         full_status = "PENDING"

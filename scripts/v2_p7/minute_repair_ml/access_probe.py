@@ -11,7 +11,7 @@
 - 每个成功响应按字节存证（parquet + SHA），失败只记状态；
 - 全程不打印 token；不写生产数据目录。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

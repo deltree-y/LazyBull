@@ -9,7 +9,7 @@
 服务方禁止并发连接：本类只在 `DownloadEngine` 的单线程循环里调用；
 外层仍由 `bs_lock` 保证同一 campaign 只有一个会话。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

@@ -200,7 +200,7 @@ terms:
     one_liner: 新袖子不再问"对主模型有没有增量 IC"，改问"能否独立存活"——四连败证明列入口已堵死
     layman: 以前招新人看"能不能帮老员工干活"，现在看"自己单干能不能活"——因为老员工的锅已经塞不下更多菜了
     example: holdertrade 等四轮家族"增量 IC"全败 ⇒ v2 改以独立夏普区间 + 低相关三口径裁决
-    source: v2 方案 §3.2；CLAUDE.md v2 契约区
+    source: v2 方案 §3.2；AGENTS.md v2 契约区
     related: [独立存活判据, 候选池分母, 袖子]
     introduced: "2026-09-30"
 
@@ -440,7 +440,7 @@ terms:
     one_liner: 滚动窗口训练-评估框架：每折用截止当日的数据训练，在后续未见窗口评估
     layman: 像学生每年用过去的教材模考下一年的真题，永远不许偷看答案
     example: scripts/walk_forward.py --split-count 14；单臂 14 折 ≈1.5~2h 机器时间
-    source: CLAUDE.md 数据流 §4.1
+    source: AGENTS.md 数据流 §4.1
     related: [折, OOS, 链式净值]
     introduced: "2026-09-30"
 
@@ -449,7 +449,7 @@ terms:
     one_liner: 模型从未见过的数据窗口上的评估——所有裁决只认 OOS 证据
     layman: 考试必须用没做过的卷子；做过的题考满分不算本事
     example: 集成验证契约：子模型筛选只用晚于全部训练及早停截止日的共同未见 calibration
-    source: CLAUDE.md 集成验证契约
+    source: AGENTS.md 集成验证契约
     related: [walk-forward, 折, PIT]
     introduced: "2026-09-30"
 
@@ -659,7 +659,7 @@ terms:
     one_liner: 实验开工前把假设/判据/裁决规则写成文档冻结——结果出来后再改判据无效
     layman: 考试前先把评分标准贴在墙上；考完再改标准就是耍赖
     example: docs/plans/**/*_prereg.md 系列（10 份）；holdertrade 两轮判据均预登记后才跑
-    source: CLAUDE.md 契约族；假设台账 schema
+    source: AGENTS.md 契约族；假设台账 schema
     related: [假设台账, 候选池分母, α 预算]
     introduced: "2026-09-30"
 

@@ -35,7 +35,7 @@
 退出码：``0`` 通过 / ``3`` 判据失败（真实根缺失、文件集合或 SHA/链/值不符）/ ``2`` 设置错误。
 """
 
-# 复杂度豁免：阶段专用验收工具（scripts/v2_p6，不入生产链路，见 CLAUDE.md §7.5）
+# 复杂度豁免：阶段专用验收工具（scripts/v2_p6，不入生产链路，见 AGENTS.md §7.8）
 
 from __future__ import annotations
 

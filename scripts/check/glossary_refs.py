@@ -5,7 +5,7 @@
 在工作区文档 / 代码注释中的被引用次数，按引用热度排序输出。
 
 两档口径：
-- 全量引用：扫描 docs/、src/、scripts/、CLAUDE.md、CHANGELOG.md、README.md 中的出现次数；
+- 全量引用：扫描 docs/、src/、scripts/、AGENTS.md、CHANGELOG.md、README.md 中的出现次数；
 - 近 90 天引用：仅统计 ``git log --since='90 days ago'`` 触及过的文件中的出现次数
   （无 git 或命令失败时降级为 "-"，不报错）。
 
@@ -31,7 +31,7 @@ import yaml
 
 SCAN_SUFFIXES = {".md", ".py", ".yaml", ".yml"}
 DEFAULT_SCAN_PATHS = ["docs", "src", "scripts", "configs"]
-EXTRA_FILES = ["CLAUDE.md", "CHANGELOG.md", "README.md"]
+EXTRA_FILES = ["AGENTS.md", "CHANGELOG.md", "README.md"]
 
 
 @dataclass

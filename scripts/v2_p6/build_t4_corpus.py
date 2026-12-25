@@ -14,7 +14,7 @@
 所有内容由 ``index`` 确定性派生（无随机数、无墙钟、无绝对路径）。
 """
 
-# 复杂度豁免：阶段专用语料构建（scripts/v2_p6，不入生产链路，见 CLAUDE.md §7.5）
+# 复杂度豁免：阶段专用语料构建（scripts/v2_p6，不入生产链路，见 AGENTS.md §7.8）
 
 from __future__ import annotations
 

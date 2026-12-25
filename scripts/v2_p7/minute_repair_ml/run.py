@@ -6,7 +6,7 @@
     ...
 同一 run-id 默认拒绝覆盖；下游只接受已发布且 SHA 通过的上游。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

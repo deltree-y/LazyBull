@@ -3,7 +3,7 @@
 A 的默认值全部来自共享 `engine_kwargs`（20 日/两批/half_kelly/15% 上限），
 本模块按协议 §9.2 逐项覆盖为 B 规格，不另写执行循环。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

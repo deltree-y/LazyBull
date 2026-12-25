@@ -7,7 +7,7 @@
 本模块提供一个**文件锁**：同一 campaign 下同一时刻只允许一个会话；锁文件含 PID 与时间，
 超过 `stale_seconds` 视为残留可覆盖，避免进程被杀后永久卡死。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

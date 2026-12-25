@@ -2,7 +2,7 @@
 """申万行业分类历史（PIT）数据层。
 
 数据源：申万宏源研究下载中心公开的「股票行业分类」Excel（0 元，无需采购授权）。
-数据契约见 ``docs/data/sw_industry_pit_audit.md``；判据见 ``CLAUDE.md`` §5「数据完备性判据契约」。
+数据契约见 ``docs/data/sw_industry_pit_audit.md``；判据见 ``AGENTS.md`` §5「数据完备性判据契约」。
 
 三条硬口径：
 1. 原始文件只有「计入日期」，多段记录构成区间：``out_date`` = 同一股票的下一条 ``in_date``；

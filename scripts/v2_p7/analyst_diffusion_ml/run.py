@@ -7,7 +7,7 @@
     python -m scripts.v2_p7.analyst_diffusion_ml.run ^
       --campaign adml20_v1_20261118 --stage readiness --run-id R0
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

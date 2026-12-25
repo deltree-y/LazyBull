@@ -199,7 +199,7 @@ terminated / adjudicated → （重开 = 新 hypothesis_id + supersedes 旧条�
 - **占位 prereg 字段豁免（F3，F9 评审 B-2）**：回填占位 prereg（`retrospective_placeholder=true`）允许
   `arms / metrics / noise_band / stop_rule` 空值；该字段语义 = 回填占位、仅供 conclusion 挂接。
 - **证据源形态（F3，F9 评审 C-7）**：本节「首版回填限 docs/ 正式报告约 10 份」口径改「**限正式登记结论
-  约 10 项**」——A3 / C 族等结论正式登记于 CLAUDE.md 契约条目与本地 prereg，无独立 `docs/reports/*_result.md`，
+  约 10 项**」——A3 / C 族等结论正式登记于 AGENTS.md 契约条目与本地 prereg，无独立 `docs/reports/*_result.md`，
   实质合规。
 - **写入入口豁免与技术债（F3，F9 评审 B-3）**：P5a-2 回填（20 条）为一次性人工构建（DataStore 尚未建成，
   P5a-2 与 P1 并行，不视为违规）；**DataStore 落地后须对全量条目跑 schema 校验回补**。

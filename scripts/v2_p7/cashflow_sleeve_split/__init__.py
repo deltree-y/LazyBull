@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """CF-SPLIT-20-v1 隔离研究包（A 袖现金流因子拆分）。
 
-本包是**阶段专用研究工具**，不入生产链路（CLAUDE §7.5 / §7.8 临时开发文件口径）：
+本包是**阶段专用研究工具**，不入生产链路（AGENTS.md §7.8 / §7.8 临时开发文件口径）：
 
 - 只写 ``data/reports/p7_cashflow_split_20261120/**`` 与 ``temp/**``；
 - 不读生产全局 registry，不写 ``data/models/**``、``data/features/**``、``data/paper/**``；

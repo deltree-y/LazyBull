@@ -3,7 +3,7 @@
 A 侧只读继承已封存账户（`run_r3`），不缩放、不重算、不改身份；
 B/LOWVOL 走同一 `b_replay` 装配器，只有排名来源不同。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

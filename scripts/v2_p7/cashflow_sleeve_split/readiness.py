@@ -772,7 +772,7 @@ def hygiene_report(root: Path) -> Dict[str, Any]:
     out["policy"] = {
         "flake8": "flake8 --max-line-length=100",
         "complexity": "复杂度双口径须 exit=0、新增硬超限 0；棘轮基线只缩不扩",
-        "package_scope": "scripts/v2_p7/cashflow_sleeve_split 属阶段专用研究工具（CLAUDE §7.5/§7.8）",
+        "package_scope": "scripts/v2_p7/cashflow_sleeve_split 属阶段专用研究工具（AGENTS.md §7.8/§7.8）",
         "pre_existing_note": (
             "仓库既有硬超限不计入本包责任；本包只在 workspace 内新增文件，"
             "src/lazybull 零改动（代码身份见 code_identity）"

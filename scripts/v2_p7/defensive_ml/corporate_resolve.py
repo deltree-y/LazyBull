@@ -13,7 +13,7 @@
 每次消解都写入 `resolutions.json`（append-only 覆盖写，内容为全量记录），
 报告必须原样引用；未命中冲突的行一律不动。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

@@ -23,7 +23,7 @@
 退出码：0 = 三面全 MATCH；1 = 任一面不符；2 = 设置错误（工作树已存在/载荷缺字段等）。
 """
 
-# 复杂度豁免：阶段专用验收工具（scripts/v2_p6，不入生产链路，见 CLAUDE.md §7.8）；
+# 复杂度豁免：阶段专用验收工具（scripts/v2_p6，不入生产链路，见 AGENTS.md §7.8）；
 # 拆分计划：语料构建复用 build_t2/t3/t4_corpus，协议复用 run_t5_acceptance._face_publish_args，
 # 本文件只保留“路径复原 + 编排 + 比对”三段；超过 800 行时再拆 compare 子模块。
 

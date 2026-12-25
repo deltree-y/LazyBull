@@ -7,7 +7,7 @@
 - 训练/对照行域严格一致（都用 `base_eligible & minute_informed & label valid`）；
 - 标签行业中性化只在**基础合格域**上取中位数，保存原始值与中性值两列。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

@@ -150,7 +150,7 @@ def test_project_default_helpers(monkeypatch, tmp_path):
 
 
 def test_get_logs_dir_creates_project_logs_dir(monkeypatch, tmp_path):
-    """临时日志目录固定为仓库根 logs/，不存在时自动创建（项目共识，见 CLAUDE.md §7.7）"""
+    """临时日志目录固定为仓库根 logs/，不存在时自动创建（项目共识，见 AGENTS.md §7.7）"""
     monkeypatch.setattr("src.lazybull.PROJECT_ROOT", tmp_path)
 
     logs_dir = get_logs_dir()

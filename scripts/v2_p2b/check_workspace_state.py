@@ -42,7 +42,6 @@ ALLOWED_CHANGED_PATHS = frozenset(
         ".github/copilot-instructions.md",
         "AGENTS.md",
         "CHANGELOG.md",
-        "CLAUDE.md",
         "README.md",
         "pyproject.toml",
         "docs/contracts/README.md",

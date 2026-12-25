@@ -17,7 +17,7 @@
 生产多袖能力；已存在的证据目录一律拒绝（无覆盖）。
 """
 
-# 复杂度豁免：阶段专用验收驱动（scripts/v2_p65，不入生产链路，见 CLAUDE.md §7.5）
+# 复杂度豁免：阶段专用验收驱动（scripts/v2_p65，不入生产链路，见 AGENTS.md §7.8）
 
 from __future__ import annotations
 

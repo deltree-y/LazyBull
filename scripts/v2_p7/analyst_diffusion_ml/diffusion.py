@@ -7,7 +7,7 @@
 - `N_active` = 窗口内至少一篇有效 FY0/FY1 主预测的不同分析师团队数；
 - 分母为 0 时特征写 NaN（不填 0）。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

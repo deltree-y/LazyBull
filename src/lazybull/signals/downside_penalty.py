@@ -16,7 +16,7 @@
 - OOS 评估明细侧（`split_training.evaluate_test_window`）：**评估域**（与既有信号层尺子同域）。
 
 预登记（口径/网格/判据）：`docs/plans/stock_selection/downside_penalty_prereg.md`；
-契约条目：CLAUDE.md「低波惩罚契约（A5）」。
+契约条目：AGENTS.md「低波惩罚契约（A5）」。
 """
 
 from typing import Dict, Optional, Tuple

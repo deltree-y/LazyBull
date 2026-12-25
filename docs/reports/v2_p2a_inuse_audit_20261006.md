@@ -87,7 +87,7 @@
 | # | 模块 / 形态 | 建议归属 | 理由 |
 |---|---|---|---|
 | B1 | common/signal_factory.py（单模型/ensemble 信号创建工厂） | core/signal | 三端（WF / 纸面 / 钉钉）共用信号装配；协议 §2 SignalProtocol 消费端 |
-| B2 | common/backtest_runtime.py（OOS 回测工厂） | hosts/backtest | WF OOS 入口经此构造引擎；CLAUDE.md 已注记"纸面 serving 模式未接线"，但 **WF 侧在用**（被 ml/walk_forward/backtest 引用） |
+| B2 | common/backtest_runtime.py（OOS 回测工厂） | hosts/backtest | WF OOS 入口经此构造引擎；AGENTS.md 已注记"纸面 serving 模式未接线"，但 **WF 侧在用**（被 ml/walk_forward/backtest 引用） |
 | B3 | common/smb_client.py（SMB 缓存） | hosts/paper | 外部设备缓存适配（180 秒有效、亮屏同步契约），非内核语义；被 paper/storage 引用 |
 | B4 | common/sidecar_schema.py（快照列名 / 中文表头唯一来源） | **拆分归属（R2 评审修正，初版"随政策层退役"登记有误）** | 实测引用方**三方共享**：① `backtest/holdings_snapshot.py:29`（SNAPSHOT_KEYS，组件清单胜者·内核旁路）；② `ml/walk_forward/reporting.py:10`（SNAPSHOT_COLUMNS_ZH + to_chinese，WF 报告链）；③ terminal_loss 政策链三处（exposure_gate / exposure_online / policy_sidecar，F8 退役范围）。处置：**快照列名 / 中文表头与 to_chinese 转换能力迁入 v2 公共表结构模块（唯一来源）**，快照与报告调用方改指新址，一致性验收后随退役时序删除旧模块与政策专用键；不得以"下游依赖"为由保留退役实现 |
 | B5 | risk/precompute.py（批量预计算入口，输出 22 个基础风险因子） | store 构建调度 | 与 §4 保留/退役切分对齐（R3 精确化）：**批量预计算入口**（precompute，22 列）与**注册表计算入口**（factor_registry 动态加载 5 模块）分开登记；因子本体在 factors/risk ✓（归属契约已有）；调度器从 features/builder 迁 store 时需带上。`pct_*` 派生（模型专用）**不在本链**，不构成 store 迁移要求 |
@@ -97,7 +97,7 @@
 
 ### 5.C 附带发现（不改代码，仅登记）
 
-- **CLAUDE.md §5「前置信号门控：legacy/composite/disabled 三模式」描述已过时**：全仓无该门控实现，`signal_gate` 家族键仅存在于 `paper/storage/config.py` 的退役键清单（v0.90.2 删除死接口）。下次 CLAUDE.md 修订时同步。
+- **AGENTS.md §5「前置信号门控：legacy/composite/disabled 三模式」描述已过时**：全仓无该门控实现，`signal_gate` 家族键仅存在于 `paper/storage/config.py` 的退役键清单（v0.90.2 删除死接口）。下次 AGENTS.md 修订时同步。
 
 ## 6. 不在用全域的 49 模块归类（反向核对）
 

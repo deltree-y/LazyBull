@@ -6,7 +6,7 @@
 - 分母为零返回 NaN，除少数明确定义的空集合取 0 外不任意加极小数。
 - 同槽重复、真实越界等属于数据错误，抛 :class:`FeatureError`，不静默吞掉。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

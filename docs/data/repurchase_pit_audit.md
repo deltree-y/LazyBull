@@ -1,7 +1,7 @@
 # repurchase（股票回购）Phase 0 PIT 审计
 
 > 日期：2026-09-17　版本：v0.124.0（数据层第 2 项，接在 stk_holdertrade 之后）
-> 路线图：`CLAUDE.md`（holdertrade → **repurchase** → disclosure_date）
+> 路线图：`AGENTS.md`（holdertrade → **repurchase** → disclosure_date）
 > 审计脚本：`temp/repurchase_pit_audit_20260917.py`（一次性，结论落本文后删除）
 > 审计日志：`logs/repurchase_audit_20260917.log`
 

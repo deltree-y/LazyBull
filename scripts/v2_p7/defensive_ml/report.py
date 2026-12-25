@@ -3,7 +3,7 @@
 判定语汇严格按协议 §11.4：`repair_required` / `continue_to_admission_preparation` /
 `limited_evidence_defer` / `stop_v1_investment`。禁止使用正式 `verdict=pass`。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """v2 P4 数据层单一协调入口（D4）：raw → clean → 旧侧推理 → panel/labels → 就绪/证据。
 
-本文件是 **薄编排**（阶段专用临时开发文件，复杂度豁免沿 CLAUDE.md §7.5）：
+本文件是 **薄编排**（阶段专用临时开发文件，复杂度豁免沿 AGENTS.md §7.8）：
 不实现任何清洗、复权、因子、标签或 manifest 语义——全部委托既有生产实现：
 
 - raw：`scripts/download_raw.py`（TuShare 翻页读到空 + 全字段去重契约不变）；

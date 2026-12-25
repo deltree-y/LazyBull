@@ -1,7 +1,7 @@
 # stk_holdertrade（股东增减持）Phase 0 PIT 审计
 
 > 日期：2026-09-17 ｜ 结论：**PIT 合格，可进 Phase 1**（附 4 条硬工程约束）
-> 路线图见 `CLAUDE.md` 数据层方向与 `/memories`（holdertrade → repurchase → disclosure_date）。
+> 路线图见 `AGENTS.md` 数据层方向与 `/memories`（holdertrade → repurchase → disclosure_date）。
 > 本审计只读 API，不写 raw、不建分区；审计脚本为一次性（已删除），结论即本节。
 
 ## 一、接口画像
@@ -103,7 +103,7 @@ Phase 1 完成后按既有协议走 Phase 2（因子构建）/ Phase 3（离线�
 **冒烟证据（真实 API）**：2024-03-01~04-30 拉取 **1476 行**（去重后；Phase 0 审计 raw 计数 1516，
 差值为整行重复）✓；分区仅 `2024-12-31` ✓；水位 `20240430` ✓；二次调用零请求（幂等）✓。
 
-**项目共识**：本次教训（单页上限 + 超限不报错 + 跨页重复）已写入 `CLAUDE.md` /
+**项目共识**：本次教训（单页上限 + 超限不报错 + 跨页重复）已写入 `AGENTS.md` /
 `.github/copilot-instructions.md` 的《TuShare 分页读取契约》与《stk_holdertrade 数据集契约》。
 
 ## 九、生产全历史回补（2026-09-17）

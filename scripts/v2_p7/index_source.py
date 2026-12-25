@@ -42,7 +42,7 @@ def fetch_index_daily(
     """翻页读取指数日线：**以空页为终止**，offset 按实际返回行数推进。
 
     不能以「短页」结束：服务端实际单页上限可能低于请求的 ``limit``，
-    短页之后仍可能有数据（CLAUDE.md 分页契约）。
+    短页之后仍可能有数据（AGENTS.md 分页契约）。
     """
     frames = []
     offset = 0

@@ -16,7 +16,7 @@
 验收通过、B 区转正或生产多袖能力；已存在的证据目录一律拒绝（无覆盖）。
 """
 
-# 复杂度豁免：阶段专用验收驱动（scripts/v2_p65，不入生产链路，见 CLAUDE.md §7.5）
+# 复杂度豁免：阶段专用验收驱动（scripts/v2_p65，不入生产链路，见 AGENTS.md §7.8）
 
 from __future__ import annotations
 
@@ -213,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
     logger.info(f"信封代数 = {verdict.get('envelope_generations')}；全量回归 = {verdict.get('pytest_full')}")
     if not bundle.complete:
         logger.warning(
-            "证据包为**复审态**（全量 pytest 未运行，按 CLAUDE.md §7.6 于复审通过后执行）；"
+            "证据包为**复审态**（全量 pytest 未运行，按 AGENTS.md §7.6 于复审通过后执行）；"
             "收口时必须用真实全量日志重新生成证据包"
         )
     logger.info(f"边界：{verdict.get('boundary')}")

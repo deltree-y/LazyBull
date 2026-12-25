@@ -3,7 +3,7 @@
 指标唯一实现 = `v2/common/chain_metrics.calculate_chain_metrics`，本模块不自建年化公式。
 自举只报描述性区间，不产出统计通过结论。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

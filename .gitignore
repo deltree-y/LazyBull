@@ -47,15 +47,12 @@ htmlcov/
 
 #claude
 .claude/
-CLAUDE.md
 
 #copilot
 .copilot-preblack/
 
-
 #github
 .github/
-copilot-instructions.md
 
 # Markdownlint configuration
 .markdownlint.json

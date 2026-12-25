@@ -4,7 +4,7 @@
 现有 `v2/train/core/xgb.py` 不满足本研究的显式权重与冻结参数口径，故直接走官方接口，
 模型仍经 `v2/common/model_registry.py` 做隔离根版本化注册。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

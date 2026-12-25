@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.211.101] - 2026-12-25
+
+- 合并 `CLAUDE.md` 与 `AGENTS.md` 为唯一权威契约库 `AGENTS.md`（保留原 § 编号与全部契约）；`CLAUDE.md`、`.github/copilot-instructions.md` 精简为薄指路。
+- 精简并拆分原超长契约条目（最长行 8,065 → ≤600 字符，非表格条目 ≤400），补充数据分层、最新技术栈、常用命令与安全说明。
+- 全仓同步 `CLAUDE.md` → `AGENTS.md` 引用并修正过时章节号（复杂度豁免 `§7.5` → `§7.8`）；同步术语引用扫描、P6 T5 文档检查与对应测试。
+
 ## [0.211.100] - 2026-12-23
 
 - 修复树莓派 LCD 日内图被盘前/盘中回退快照污染的问题：只有当日实时快照（`current_date` 为当日、行情时间不晚于当前时间）才允许追加日内点；日线/已发布估值回退快照（上一交易日、`15:00:00`）不再把当日已累积图替换为上一交易日单点图，也不会覆盖昨日历史文件。
@@ -561,7 +567,7 @@ All notable changes to this project will be documented in this file.
   以协议口径覆盖）⇒ 结构缓存全量重建。
 - **链脚本串行化**：train-f/train-r 由并发改串行——a_006 实证两臂并发争
   `data/features/.write.lock`（readiness 校验持锁），train-f 13 秒即崩。
-- **契约新增（CLAUDE.md §7.11）**：长任务执行纪律（>1h 任务开工前报结束时刻 /
+- **契约新增（AGENTS.md §7.11）**：长任务执行纪律（>1h 任务开工前报结束时刻 /
   监控周期 ≥20 分钟 / 异常即修）。
 - 测试：`tests/test_p7_cashflow_sleeve_split.py` 新增路由列覆盖断言
   （通过/缺列/无缓存）与 share_float 全量回溯锚；CF-SPLIT 定向 135 passed，
@@ -1517,7 +1523,7 @@ All notable changes to this project will be documented in this file.
   识别界 = **完整策略路径可行集上的同期净残存极值**（退出不设 60/90 日上限；任一未覆盖分支 ⇒
   `unbounded` ⇒ 继续但不否决）；M1 机器预期由冻结费率运行时计算（`r_flat=(1−b)/(1+a)−1`），
   容差分层 = 独立公式 1e-12 / 同函数同输入重放 0 / M2 反解 1e-9。
-- 契约同步：`CLAUDE.md` §5 新增「只许否决的筛查门不消费 α」（三条限制）与「δ_e 不跨层」注记；
+- 契约同步：`AGENTS.md` §5 新增「只许否决的筛查门不消费 α」（三条限制）与「δ_e 不跨层」注记；
   `docs/contracts/v2_architecture_plan.md` 升 **F27（v1.33）**，P7 适用注记补「P-1 已降级为否决门，
   经济准入在 T2/T3」；`docs/contracts/hypothesis_ledger_schema.md` 升 **F8**，新增
   `kind=p1_conclusion`（§3.4，`continue` / `continue_limited` / `negative` /
@@ -1656,7 +1662,7 @@ All notable changes to this project will be documented in this file.
 - **C-T5-07（P2）价源硬门**：`price_source` 纳入硬失败集合（任一臂失败即禁止发布）。
 - **C-T5-08（P2）身份重采**：发布前重采 `workspace_identity` 与 `params_digest`，漂移即 `RunnerError`。
 - 证据根 `data/paper_shadow/p7_testbed/p7_t5_20261113_r9/`（243.6s、13 类门全过、构造例 11/11、
-  定向 41 passed、复杂度新增硬超限 0）；`CLAUDE.md` 状态行与收口报告同步。
+  定向 41 passed、复杂度新增硬超限 0）；`AGENTS.md` 状态行与收口报告同步。
 
 ## [0.209.91] - 2026-11-13
 
@@ -1698,7 +1704,7 @@ All notable changes to this project will be documented in this file.
 - **评审闭环方式**（用户 2026-11-13 授权）：T5 由执行代理启动 **2 位独立评审专家**（A 会计/守恒、
   B 生命周期/风险），不设固定轮次、**最多 5 轮**，关键意见全部关闭且复核通过才闭环；
   **整改/复审期间只跑定向回归、不跑全量 pytest**（全量仅闭环后跑一次）。
-  `CLAUDE.md` 评审条款同步登记该授权，并明确**仅对 T5 有效**。
+  `AGENTS.md` 评审条款同步登记该授权，并明确**仅对 T5 有效**。
 
 ## [0.209.89] - 2026-11-13
 
@@ -1711,7 +1717,7 @@ All notable changes to this project will be documented in this file.
   ① C4-02 隔离例由 `Q=2,400 / 1,800 / 600` 更正为实测 **`Q=2,700 / 2,025 / 675`**
   （报告、作者回应 r3、本文件同步；`test_s4_allocation_base_is_frozen_original_intent`
   改为逐股精确断言，不再只断言 3:1）；
-  ② `CLAUDE.md` CD-1 残句「超出 1 ulp 仍拒绝」改为「**超出 100 ulp 仍拒绝**」，与生效的
+  ② `AGENTS.md` CD-1 残句「超出 1 ulp 仍拒绝」改为「**超出 100 ulp 仍拒绝**」，与生效的
   `100 ulp(F)` + 全窗 `1e-9` 元硬门一致。
 - 收口报告 `docs/reports/p7_t4_closure_20261112.md` 更新为「已收口」，新增 §10 评审闭环
   （两轮独立评审 A/B + Codex 三轮）与 §11 收口全量回归；作者回应 r3 顶部加复审通过补记。
@@ -1752,13 +1758,13 @@ All notable changes to this project will be documented in this file.
   +20.224366200979375 元、0 负日，`source_digest = fdbe003e…`，`params_digest = d6458af7…`）；
   `r29` / `r30` 为整改中间代，`r1`~`r28` 只读保留。**T4 未收口**：复审只能由用户召集；
   逐条关闭情况见 `docs/review/v2_p7_t4/p7_t4_author_response_codex_r3_20261112.md`，
-  收口报告更新为 `docs/reports/p7_t4_closure_20261112.md`，`CLAUDE.md` 的 P7 T4 条目同步到 r31。
+  收口报告更新为 `docs/reports/p7_t4_closure_20261112.md`，`AGENTS.md` 的 P7 T4 条目同步到 r31。
 
 ## [0.209.87] - 2026-11-12
 
 ### Docs
 
-- **新增契约 `CLAUDE.md` §7.10「长任务的上下文预算与状态外部化」**（P7 T4 上下文耗尽事件复盘）：
+- **新增契约 `AGENTS.md` §7.10「长任务的上下文预算与状态外部化」**（P7 T4 上下文耗尽事件复盘）：
   长任务开工即建 `temp/<阶段>_<任务>_state_<日期>.md`（已完成 / 未完成 / 踩过的坑 / 下一步四栏），
   每完成一项或重取证据后更新；预算过半主动报告；接近上限停止新增改动并先落盘交接；
   **连续两次工具调用无实质产出即判定劣化，立即停手**；禁止用"要不要继续"这类问句掩盖预算耗尽。
@@ -1888,7 +1894,7 @@ All notable changes to this project will be documented in this file.
   `legacy_sha.json` + 3 个 parquet；42.5s）；`alpha_consumed=false`。
 - **受审旧面零改动**：17 件逐件 SHA + 最近提交登记；`order_chain.py` / `virtual_native_engine.py`
   与 P6.5 T5 旧证据登记的源码 SHA **逐字节一致**。
-- **仓库卫生（`CLAUDE.md` §7.6 强制）**：`src/lazybull/data/sw_industry_pit.py` 此前无任何
+- **仓库卫生（`AGENTS.md` §7.6 强制）**：`src/lazybull/data/sw_industry_pit.py` 此前无任何
   `src/lazybull/**` 内真实 import，使 `tests/test_check_inuse_closure.py` 两项既有失败（notin 225→226）。
   本轮在 `src/lazybull/data/__init__.py` 增加包级注册 + 同步
   `tests/fixtures/inuse_closure_baseline_20261006.json` 与三个基线常量（**notin 保持 225，只减不增**），
@@ -1908,7 +1914,7 @@ All notable changes to this project will be documented in this file.
 - **交付结论**：S1 0 / S2 20 / S3 56 / S4 695 / S5 695 / S6 2,218，机械栏
   `observed_with_registered_gap`（S1 缺口登记，S2~S5 缺位仍阻断）。
 - **边界**：T4~T6 未启动；B 区未转正；`src/lazybull/**` 零改动；`alpha_consumed=false`。
-- **文档**：新增 `docs/reports/p7_t25_closure_20261112.md`；CLAUDE.md P7 状态行改为「已收口」。
+- **文档**：新增 `docs/reports/p7_t25_closure_20261112.md`；AGENTS.md P7 状态行改为「已收口」。
 
 ## [0.209.81] - 2026-11-12
 
@@ -1972,7 +1978,7 @@ All notable changes to this project will be documented in this file.
 - **测试** 26 passed（新增 sizing 口径、位相等比较器、续跑身份、发布门、资金时点等负例）。
 - **裁决闭合（用户 2026-11-12）**：① `clean/stock_basic.parquet` 的更新接受为受权输入更新，不重取全链
   （无备份且非 PIT，重取需动 B0 锚证据）；② T1 `source_digest` 变化接受并登记为静态检查整改。
-  **同时新增「作者自决边界」**（CLAUDE §5）：不影响信号域的输入漂移、不改数值路径的静态整改、
+  **同时新增「作者自决边界」**（AGENTS.md §5）：不影响信号域的输入漂移、不改数值路径的静态整改、
   证据代际重取与文档数字校正由作者自决留痕，仅四类（改冻结参数/改口径/触碰 B0/需新预算）才上报。
 
 ## [0.209.77] - 2026-11-12
@@ -2041,7 +2047,7 @@ All notable changes to this project will be documented in this file.
 - **生效范围**：仅解除「行业数据能否作为 P-1 输入」；B0 冻结状态不变（r2/r3/r4 三代
   `inconclusive_frozen` 独立保留），不构成 B 区转正、不构成前向/日历验证通过、
   不得把 r4 与 r2/r3 的净值差异读作策略效应。
-- **落档**：`CLAUDE.md` §5 新增「行业输入升级契约」（0 元公开源、区间语义、`UNMAPPED` 计已知、
+- **落档**：`AGENTS.md` §5 新增「行业输入升级契约」（0 元公开源、区间语义、`UNMAPPED` 计已知、
   `--industry-source` 默认 snapshot、r3 免罚缺陷与 v2 修正、r4 读数、G1′ 剔除、残余四类）；
   `docs/experiments/p7_industry_input_prereg_v2_20261111.md` §九 与
   `docs/reports/p7_t1_p4_industry_input_v2_20261111.md` §七 追加裁决（append-only）；
@@ -2136,7 +2142,7 @@ All notable changes to this project will be documented in this file.
   `data/clean/sw_industry_code_table.parquet` 的 SHA，使 r3 行业输入可逐字节追溯。
 - **测试** `tests/test_v2_p7_t1_industry_source.py`（5 项）：区间切分、`UNMAPPED` 计已知、缺件报错、
   矩阵优先、快照回退逐值不变。
-- **契约**：G4 排除率门槛用户裁决放宽至 **1.5%**，已在 `CLAUDE.md` §5 登记为例外；
+- **契约**：G4 排除率门槛用户裁决放宽至 **1.5%**，已在 `AGENTS.md` §5 登记为例外；
   `docs/experiments/p7_industry_input_prereg_20261111.md` §四 与
   `docs/data/sw_industry_pit_audit.md` §9 同步。
 
@@ -2246,7 +2252,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added（数据完备性判据契约 + 行业 PIT 问题闭合）
 
-- **契约（反例入库）**：`CLAUDE.md` §5 新增「数据完备性判据契约」——**任何数据类验收门禁止使用「100% / 零缺失 / 全命中」**。
+- **契约（反例入库）**：`AGENTS.md` §5 新增「数据完备性判据契约」——**任何数据类验收门禁止使用「100% / 零缺失 / 全命中」**。
   反例即 P7 行业 PIT：曾以「六股全部已知」为可用门，但任何真实数据源都必然残留（北交所代码段变更、
   借壳/重新上市旧归属缺失），按 100% 口径该输入永远不可用 ⇒ 属「契约把自己脖子掐死」。
   规矩三件套 = **覆盖门（阈值 ≤ MDE/10）+ 排除台账（行数 == 排除计数，单测锁定）+ 边界敏感性（两端重算，
@@ -2397,7 +2403,7 @@ P7 T0.5 经四轮独立评审（首轮 6 项、复审 1 5 项、复审 2 4 项�
 
 - 五份契约并入 P7 文本并登记 F 行：架构 **F26（v1.32）**、净额化 **F26**、
   协议 **F14（v0.14）**、events **F4**、台账 **F7**（均为 append-only：版本行 + 文末适用注记 + 生效状态行）。
-- `CLAUDE.md` 增 P7 T0.5 契约条目（本地契约库，gitignore 不参与提交）。
+- `AGENTS.md` 增 P7 T0.5 契约条目（本地契约库，gitignore 不参与提交）。
 - prereg 置为 `effective`（`effective_on=2026-11-11`，`e88efd87…`）；
   B0 复合条目经 `DataStore.append_ledger_entry` 登记（`B0-composite-20261111`，α=0.05 锁定）。
 - 治理快照置为 `effective` 并刷新生效文本 SHA、台账状态与 T0.5 实耗（2.00 单元 / 1.50h；
@@ -2565,7 +2571,7 @@ B 区转正、生产多袖能力或任何前向/日历结论；T0.5 独立生效
 
 P6.5 合并器对账（虚拟子袖 + 三恒等式 + 三件套）出口经用户裁决**通过**（2026-11-10），
 本版本只做治理登记：新增出口报告 `docs/reports/p65_exit_20261110.md`，并把
-`CLAUDE.md` / `AGENTS.md` 的 P6.5 状态从"出口未验收"改为"出口已通过"，同时登记
+`AGENTS.md` / `AGENTS.md` 的 P6.5 状态从"出口未验收"改为"出口已通过"，同时登记
 下一步 = P7（启动需另行设计评审与预算核定）。
 
 - 六件单元（T0.5 + T1~T5）全部闭合；T5 评审链 = 内部双专家 4 轮双 PASS + 外部专家 Codex
@@ -2657,7 +2663,7 @@ F24-A2 生效后 M1 出口判据改历史等效，补登正式收口文档与状
   日频运行证据（`SLA_SIM` 10/10）、生产默认切换（`switch_result.json` PASS、`db6d03b`、20 只持仓、可回滚）；
   同时登记残余项（**F24-R9 无真实前向运行证据**、P4 实耗回填与总账 v27 未执行、旧链删除时点待用户裁决）
   与预算核对（编码 ≈28.3 单元 / 机器 ≈63.8~67.5h，均低于停止线 57 单元 / 71h；机器值为区间估计、非精确回填）。
-- 架构方案 §8.1-M1 出口状态 → 「**M1 出口已闭合（2026-11-08）**」并指向收口报告；`CLAUDE.md` §5 F24 条与 `AGENTS.md` 同步。
+- 架构方案 §8.1-M1 出口状态 → 「**M1 出口已闭合（2026-11-08）**」并指向收口报告；`AGENTS.md` §5 F24 条与 `AGENTS.md` 同步。
 
 ## [0.209.52] - 2026-11-08
 
@@ -2682,7 +2688,7 @@ F24-A2 生效后 M1 出口判据改历史等效，补登正式收口文档与状
   种子 82/61 不同）降为登记项；**排除 v24288**（`n_estimators=500` + 9 个特征开关，非同规格）。
   E5b = v2 训练链同窗复现（20190611~20250611 + seed 82）等价性首验，不做优劣裁决。
 - **同步契约**：`netting_freeze.md` 新增 F24 版本行并改写 §8；`hypothesis_ledger_schema.md` 新增 F6 并删除
-  「观察期下限 ≥12 个月」；`CLAUDE.md` §5 新增 F24 契约条、P4 生产切换条删除观察期义务；
+  「观察期下限 ≥12 个月」；`AGENTS.md` §5 新增 F24 契约条、P4 生产切换条删除观察期义务；
   `roadmap.md` 三处 12 → 3 个月；`known_issues_20261101.md` KI-06 关闭（判据已删除）。
 - **风险登记**（F24-R7~R9）：OOS 段非 virgin holdout（仅用于模型刷新，一次性使用 + α 预算）、
   段 B 种子噪声、**取消日历判据后无真实前向运行证据**（靠上线后监控 + 一键降级 + 首跑人工盯兜底）。
@@ -2704,7 +2710,7 @@ F24-A2 生效后 M1 出口判据改历史等效，补登正式收口文档与状
 - **L10 → `by_design`**：跨机复算须在同一仓库相对路径重建属使用约束，非缺口。
 - **机读语义**：`unmet_items` 仍只由 `status=not_achieved` 推导；新增载荷字段 `waivers`（含裁决日期、
   决定与范围），`completion.note` 明确 `waived_by_user`/`by_design` 不计入未达成但如实登记。
-- **契约同步**：`CLAUDE.md` §5-T5 ⑭ 改写为豁免口径；计划新增 §24.7（裁决表），§24.4 状态更新。
+- **契约同步**：`AGENTS.md` §5-T5 ⑭ 改写为豁免口径；计划新增 §24.7（裁决表），§24.4 状态更新。
 - **取证**：以**新 run id `p6_t5_acceptance_run11`** 重取 ⇒ **`verdict=pass`**、`failed_checks=[]`、
   `unmet_items=[]`、`completion.complete=true`、`waivers=["L1","L2"]`、pytest **383 passed**、
   `project_version=0.209.51`；旧 `run1~run10` 现场全部保留。**P6 总收口**：
@@ -2925,7 +2931,7 @@ T5 只新增**验收侧**工具（`scripts/v2_p6/`，不入生产链路），`sr
 - **R3-N1-R1（P2）中间坏点吞掉后续好点数值**：区级 `degraded` 与“当前点已核对”分离——
   `annualization_allowed=true` 即计算年化并发布数值（`value_usable`），状态保留区级 degraded；
   坏点仍 invalid；补“中间坏点 + 后续好点”用例，保留末日两场景。
-- **契约同步**：CLAUDE T4 ⑬/⑭ 明确“只按文件名相位校验、同日其它相位幂等合法、权威记录缺失
+- **契约同步**：AGENTS.md T4 ⑬/⑭ 明确“只按文件名相位校验、同日其它相位幂等合法、权威记录缺失
   整档降级、区级 degraded 不吞当前点数值”。
 - **验证**：版本 `0.209.45 → 0.209.46`；T4 定向 **50 passed**、P6 定向 **297 passed**；
   复杂度双口径新增硬超限 0；`p6_t4_acceptance_run15`（`verdict=pass`）：定向 **297 passed**；
@@ -3333,7 +3339,7 @@ A-03 第 2 条未闭合）、`..._recheck1_reviewer2_20261106.md`（通过本轮
   与行列表独立）；验收 `fold_metrics` 期望改取 `arms[*].fold_row_count`（源 summary ∩ splits）；
   新增 `test_p6_t3_30`（stability 多一条键唯一行必须失败）。
 - **A-R2-03 得分对账域**：`stability.csv` 新增 `partition_arm_count`；设计 §5.3.2-2 与
-  CLAUDE §5 登记“`stability_score` 对账域 = 同分区臂集合”。
+  AGENTS.md §5 登记“`stability_score` 对账域 = 同分区臂集合”。
 - **A-R2-02/A-10/A-15 文档与断言**：设计 §5.4 归因列集更正为 24 列；成本测试补
   “合计 = 去重后合计 + 前折重复计入部分”断言；`group_key` 精化写入设计/契约/计划。
 - **B-R2-01 bootstrap 守卫边界**：AST 支持常量字符串拼接（`"bootstrap_" + "delta"`）；
@@ -3761,7 +3767,7 @@ PASS；新增 M4 低：持仓表“合法空”与本表状态在非可用态下
 
 ### Changed（治理与登记）
 - `pyproject.toml` 版本 → `0.209.23`；`README.md` 新增「P6 报告系统 T2 生成入口」；
-  `CLAUDE.md` §5 新增「P6 报告系统 T2 契约」（11 条硬口径）；`AGENTS.md` 同步 reporting 目录职责。
+  `AGENTS.md` §5 新增「P6 报告系统 T2 契约」（11 条硬口径）；`AGENTS.md` 同步 reporting 目录职责。
 - 在用闭包棘轮显式登记 T2 新增 11 模块：静态闭包 270、在用 274 不变，
   全仓 449→460、不在用 175→186（`tests/fixtures/inuse_closure_baseline_20261006.json` 同步刷新）。
 - 复杂度双口径 `exit=0`、新增硬超限 0、软超限 227/324 与 T1 收口持平（未新增拆分义务）；
@@ -3795,7 +3801,7 @@ PASS；新增 M4 低：持仓表“合法空”与本表状态在非可用态下
 ### Fixed（P6 T1 复核时发现的测试适配缺口）
 
 - 复核补跑发现 5 项失败：两个旧审计断言未包含新增的“目录已存在”诊断、两个绑定边界用例
-  仍传缺少目录证据的普通 dict、T6 手组夹具未登记原生 calibrator 身份。按 `CLAUDE.md §7.6`
+  仍传缺少目录证据的普通 dict、T6 手组夹具未登记原生 calibrator 身份。按 `AGENTS.md §7.6`
   即时修复测试；业务实现与验收判据均未修改，首次 FAIL 证据保留。
 - 写审计用例通过 `snapshot_tree` 取得目录证据，同时精确核对目录存在及文件覆盖两条诊断；
   缺目录证据必须报错的负例继续保留。
@@ -3889,7 +3895,7 @@ reviewer2 于 2026-11-06 发起新一轮复审（结论：本轮不通过）。�
 本轮把最后 2 条建议一并闭环：
 
 - **R5-01（建议）**：① `bind_patterns` 改为**只校验被本次模式引用的占位符**（共享绑定表可整体透传，
-  不再因无关键含 `*` 被整体拒绝）；② `CLAUDE.md` §5 ⑫ 补登记“中性空列表（`nav.rows=[]`）表示**未读取**
+  不再因无关键含 `*` 被整体拒绝）；② `AGENTS.md` §5 ⑫ 补登记“中性空列表（`nav.rows=[]`）表示**未读取**
   而非确实没有行，判断零成交只看 `empty_valid` 状态词”与字面量字符集；③ 一并拒绝以点开头/结尾的绑定值。
   负例：`test_p6_t1_16l_binding_edge_cases`（未引用键忽略 → pass；`run9.`/`.run9` → `ValueError`）。
 - **R2-N10（建议）**：同上第 ③ 条（Windows 会剥离尾点，导致白名单永不匹配、报错语义含糊）。
@@ -3923,7 +3929,7 @@ P6-T1-16 合格证据，覆盖 `generate`/`verify`/`measure`/`real_golden`/`repr
   负例：`test_p6_t1_16k_bindings_must_be_literal`（`*`/`**`/`run?`/`a/b` 全部拒绝；正常绑定下
   写别的 run 目录仍 `fail` + `outside_whitelist` 命中）。
 - **R4-01（建议）**：不可用态还缺“纯数据/计数”字段（如 `config.account_start_date`、`trades.authority_rows`）。
-  选择**在契约登记口径**而非伪造 0/空值：`CLAUDE.md` §5 ⑫ 增写“不可用态保证区键集 + 结构子键集恒定，
+  选择**在契约登记口径**而非伪造 0/空值：`AGENTS.md` §5 ⑫ 增写“不可用态保证区键集 + 结构子键集恒定，
   但不伪造明细与计数；渲染侧必须防御读取，禁止把字段缺席当 0 或空串”（伪造占位会把“来源缺失”
   伪装成“值等于 0”，与零修复纪律冲突）。
 
@@ -3941,7 +3947,7 @@ P6-T1-16 合格证据，覆盖 `generate`/`verify`/`measure`/`real_golden`/`repr
 - **R2-N7（重要）**：`derive_new_prefixes` 的强制绑定只覆盖 `generate`，`measure`/`real_golden`/
   `reproduce` 未传 `bindings` 时“新 `<new_id>`”判据静默关闭（可用 `measure` 就地改写已存在
   validation 目录而判 pass）。改为**任何带占位符的命令**未绑定即 `ValueError`（`verify` 白名单为空
-  不受影响），`derive_new_prefixes` docstring 与 `CLAUDE.md` §5 ⑫ 同步登记各命令须绑的键。
+  不受影响），`derive_new_prefixes` docstring 与 `AGENTS.md` §5 ⑫ 同步登记各命令须绑的键。
   负例：`test_p6_t1_16i_measure_and_reproduce_require_bindings`（未绑定 `ValueError`；绑定后覆盖
   已存在 validation 目录 → `fail` + `overwrote_existing`）。
 - **R2-N8（建议）**：`_nav_result` 的显式 `annualization_allowed=True` 可压过状态推导（invalid 也放行）。
@@ -3949,7 +3955,7 @@ P6-T1-16 合格证据，覆盖 `generate`/`verify`/`measure`/`real_golden`/`repr
 - **R3-01（建议）**：权威不可读时 `config` 只有扁平状态行，`config.annualization` 子键缺失会让 T2 取字段
   `KeyError`。`_unavailable_sections` 为 `config` 补 `model`/`annualization` 两个 `not_available`
   子行（子键集恒定），并加断言。
-- **R3-02（建议）**：`generate` 四键绑定约定属新调用约定——已在 `CLAUDE.md` §5 ⑫ 明确写出
+- **R3-02（建议）**：`generate` 四键绑定约定属新调用约定——已在 `AGENTS.md` §5 ⑫ 明确写出
   （`attempt/evidence_class/kind/report_id`，`measure`/`real_golden` 绑 `evidence_class/validation_id`，
   `reproduce` 绑 `new_id`）。
 
@@ -4024,7 +4030,7 @@ reviewer2「12 条 10 PASS + 1 部分 PASS + **1 FAIL（R2-03 部分）**」并�
   `passed >= EXPECTED_MIN_PASSED ∧ failed=0 ∧ skipped=0`；复杂度增 mccabe 正控制（软超限 > 0）
   与 `[warn]` 即 fail；证据 schema 升 `p6_t1_acceptance/v2`，新增 `worktree`（HEAD/status/驱动 SHA/
   python）指纹；定向集扩为 T1 七组 + 治理面六组（实测 **119 passed**）。
-- `CLAUDE.md` §5「P6 报告系统 T1 契约」③⑩⑪⑫ 与 ⑧ 同步改写为上述可判定口径，并新增
+- `AGENTS.md` §5「P6 报告系统 T1 契约」③⑩⑪⑫ 与 ⑧ 同步改写为上述可判定口径，并新增
   “权威成交必须经镜像投影”“NAV 跳空合法”“运行期层不得冒充完整拦截”等硬约束。
 
 证据：`data/reports/p6/validations/research/p6_t1_acceptance_run5/`（pass）；`run1`(fail)/
@@ -4413,7 +4419,7 @@ H1~H7 闸门对照表、§5.6 限制声明）。
 ### Docs
 
 - 运行手册 `docs/guide/p5b_testbed_runbook.md` 新增；`README.md` 增演练与手册入口；
-  `AGENTS.md`/`CLAUDE.md` 登记 `rehearsal/` 子包与运行手册位置。
+  `AGENTS.md`/`AGENTS.md` 登记 `rehearsal/` 子包与运行手册位置。
 
 ## [0.209.5] - 2026-11-02
 
@@ -4617,7 +4623,7 @@ containment、三个验收工具薄入口（只读审计 / 判定表导出 / 矩
 已登记义务（软超限与已知边界）：`ledger_audit.py` 1050 行超 §4.4 软上限 800（硬上限内、无新增
 硬超限）登记为拆分义务；**首次逐日发布**仍按日重建派生投影（幂等重跑与恢复已线性）登记为
 T4/T6 性能义务；`open()` 两段式的覆盖范围（暂存阶段可回滚，备份循环内非末臂中断仍升级
-campaign 失效）与隔离区递增后缀对后置条件判定的影响均已登记于 `CLAUDE.md` §5 T3 条目。
+campaign 失效）与隔离区递增后缀对后置条件判定的影响均已登记于 `AGENTS.md` §5 T3 条目。
 
 测试提速（不改断言强度）：固定成本实测为三臂 D0 回放（`prepare` 3.1s/用例）与 40 日现场重复
 构建；T3 用例改为**按需减臂**（19 个单臂、5 个双臂，仅矩阵保留三臂）、40 日规模现场改为
@@ -4662,7 +4668,7 @@ T+1 语义、跌停阻断卖出的 pending 与次日补卖、无成交日完整�
 不可验证失效、未发布 `already_run` 不接纳、行域伪造拒绝、生产目录零写入与源码级
 LedgerEntry/联网守卫。
 
-文档同步：`CLAUDE.md` §3 目录指称与 §5 新增「P5b T2 虚拟时钟多臂运行与族级事务契约」；
+文档同步：`AGENTS.md` §3 目录指称与 §5 新增「P5b T2 虚拟时钟多臂运行与族级事务契约」；
 `AGENTS.md` §3 指称；闭合登记 `docs/reports/p5b_t2_closure_20261102.md`。
 
 边界：T2 只交付虚拟时钟多臂运行与族级事务（暂存/提交/恢复），**不**实现 T3 长期分片账本与
@@ -4710,7 +4716,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
 （复核成本、模型目录须原位、未知后缀不纳入漂移、派生字段标注），均不阻断。闭合记录
 `docs/reports/p5b_t1_closure_20261102.md`。
 
-文档同步：`CLAUDE.md` §3、`AGENTS.md` §3 补 `hosts/testbed` 指称。
+文档同步：`AGENTS.md` §3、`AGENTS.md` §3 补 `hosts/testbed` 指称。
 
 边界：T1 只交付注册 / D0 fresh / 身份共用件，不实现虚拟时钟多臂运行（T2）、分片账本与故障注入
 （T3）、收益/回撤裁判（T4/T5）；不运行真实前向影子、不注册真实候选、不写正式 runs / LedgerEntry，
@@ -4738,7 +4744,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
 - **文档同步**：`README.md`（v2 纸面宿主段与引擎选择段：生产默认改 v2、legacy = 回滚路径）；
   `docs/plans/v2/p4_implementation_plan_20261026.md` v32（头部状态 + §24.22 闭合边界改写 +
   新增 §24.23 生产切换执行登记）；`docs/contracts/v2_architecture_plan.md` F21（= v1.27，
-  §8-P4 行标「执行完毕」+ 观察期状态）；`CLAUDE.md` §5 增 P4 切换契约条目；`AGENTS.md`
+  §8-P4 行标「执行完毕」+ 观察期状态）；`AGENTS.md` §5 增 P4 切换契约条目；`AGENTS.md`
   v2 目录指称同步。
 
 ## [0.209.0] - 2026-11-01
@@ -5565,7 +5571,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
   fold06/07/08 受保护补评分 9/9 PASS）；新增 `regression_edge_runner.py`，固定 P2b
   `legacy_bypass` 四元组 + 模型/输入前后身份核验（`t5_regression_edge_guarded_r2_20261025`
   PASS、12,360 输入、零漂移）；输出级一致性纳入已登记结构差异；G-code/G-data 新增
-  闭市排除日臂间子门；CLAUDE §7.6 补验收工具修复报备程序契约。
+  闭市排除日臂间子门；AGENTS.md §7.6 补验收工具修复报备程序契约。
   F11 新 run `p3_t5_f11_20261025_reviewfix` **PASS**（a 节 closed / 136 差异列 /
   拒绝 0 / 结构破坏 0 / 登记结构 40 / 输出一致性 true，14m40s）。
 - 评审整改收尾两项（2026-10-25，同上评审处置）：① `tests/test_v2_p3_t5_arm_runner.py`
@@ -5591,7 +5597,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
 - 阶段 F 收口前置复杂度整改：`v2/train/walk_forward/orchestrator.py::run` 拆为
   `_validate_run_prerequisites` + `_prepare_run_context`；`scripts/v2_p3/t05b_fingerprint.py`
   的 Stock Connect 识别抽为 `t05b_stock_connect.py` 并 re-export；验收工具单入口
-  `score_model_fingerprint` 按 CLAUDE §7.8 临时开发文件契约登记复杂度豁免（不扩基线）。
+  `score_model_fingerprint` 按 AGENTS.md §7.8 临时开发文件契约登记复杂度豁免（不扩基线）。
   复杂度门生产口径与双口径均 exit=0（新增硬超限 0、基线 199、豁免 3）。
 
 ## [0.207.7] - 2026-10-24
@@ -5683,7 +5689,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
 - **评审发起权契约（用户裁决，2026-10-20）**：所有独立评审（各阶段 task 评审、复核、收口评审及任何
   其他独立评审）一律由用户发起，评审时机、对象与专家配置均由用户决定；**禁止 AI 代理自行发起或
   召集独立评审**——实现方完成实现与自验后，只能向用户报告「可评审状态」并等待用户发起；评审发起
-  后 AI 按指示提供被审材料、逐条甄别处置意见并登记。`CLAUDE.md` §5「检视意见文档契约」、
+  后 AI 按指示提供被审材料、逐条甄别处置意见并登记。`AGENTS.md` §5「检视意见文档契约」、
   `AGENTS.md` §8、`.github/copilot-instructions.md` §1.5 同步。版本号 0.207.0 → **0.207.1**
   （契约增补小版本）。
 
@@ -5783,7 +5789,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
 
 ### Changed
 
-- **测试纪律契约增补（用户裁决，2026-10-17）**：`CLAUDE.md` §7.6 新增硬契约
+- **测试纪律契约增补（用户裁决，2026-10-17）**：`AGENTS.md` §7.6 新增硬契约
   「测试失败即时处置」——任何时刻、任何场景（修改、检视、评审、新开发、例行验证等）
   发现任一测试不通过，**无论是否与当前改动有关**，必须立即启动修复且优先于当前任务
   推进，禁止拖延、搁置或留待后续任务；确属外部环境问题的，先隔离/修复环境再复跑至
@@ -5815,7 +5821,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
 ### Changed
 
 - **检视评审契约扩展（4 条）+ `docs/review/` 目录重组（52 份按阶段迁移）**（项目共识，2026-10-08）：
-  - **契约扩展**（`CLAUDE.md` §5「检视意见文档契约」「文档归档规范」、`.github/copilot-instructions.md`
+  - **契约扩展**（`AGENTS.md` §5「检视意见文档契约」「文档归档规范」、`.github/copilot-instructions.md`
     §1.5/§1.6、`AGENTS.md` 同步）：① **评审独立性**——评审专家不得阅读其他评审专家的意见
     （含同批次、同对象的他评文档），必须独立思考、独立形成意见；② **落档位置与命名**——一律落
     `docs/review/` 下阶段 / 主题子目录，**根下禁止散文件**，文件名必须含「评审对象 + 评审专家名
@@ -5824,14 +5830,14 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
     （含证据 / 事实依据），禁止默认全盘接受或默默忽略；④ **引用同步范围明确**——移动 / 重命名
     文档的引用同步覆盖全部文档——**含 `docs/review/**` 既有评审正文内的路径字符同步修订**
     （append-only 的路径字符例外，不改意见内容与结论）；**仅两类历史归档不回改**（`data/reports/**`
-    快照 / `data/ledger/**` 台账，append-only）。连带：`CLAUDE.md` 头部版本补齐 v0.204.1 → v0.205.1
+    快照 / `data/ledger/**` 台账，append-only）。连带：`AGENTS.md` 头部版本补齐 v0.204.1 → v0.205.1
     （偿还 P2a 收口 F1 登记项）。
   - **目录重组**（52 份全部迁出根目录，按评审对象所属阶段）：`v2_p0/`（5：P0 闸门 + 方案 R1/R2 与
     协议评审 + F7 评审与修订窗口决策）、`v2_p15/`（2：F8 = P1.5 裁决执行评审）、`v2_p1/`（4：P1 三份
     实现评审 + M1.5 / 标签刷新立项决策）、`v2_p2a/`（37：实施规划五轮评审 + T1/T4 与 task1~7 评审 /
     复检 + F11 / 协议 F8 / 总账评审 + 收口）、`v2_p5a1/`（2：实现评审 + 收尾检视）、`v2_p5a2/`（2：
     F9 两轮评审）；**既有文件名保持原样**（新命名规则自本版起适用于新产出，不追溯改名）。
-  - **全仓引用同步**（终端全量扫描验证）：`CHANGELOG.md` 历史条目 / `CLAUDE.md` / `AGENTS.md` /
+  - **全仓引用同步**（终端全量扫描验证）：`CHANGELOG.md` 历史条目 / `AGENTS.md` / `AGENTS.md` /
     `.github/copilot-instructions.md` / `docs/contracts/**` / `docs/data/**` / `docs/reports/**` /
     `docs/plans/**` 活文档（含 `docs/plans/v2/backup/**` 历史备份）全部更新到新路径；
     `docs/review` 既有评审正文内 5 处路径引用一并同步修订（append-only 的路径字符例外）；
@@ -5982,7 +5988,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
     无引用孤儿 `factors/risk/position_features.py` 随模型不迁移；R4 底稿正式化（见 Added）。
   - 八项防漏搬显式登记（signal_factory / backtest_runtime / smb_client / sidecar_schema /
     risk.precompute / 三组多实现并存形态 / lgb 算法位等，报告 §5-B）；两表交叉核对无
-    需回写契约的缺口（报告 §7）；附带发现：CLAUDE.md §5「前置信号门控三模式」描述过时
+    需回写契约的缺口（报告 §7）；附带发现：AGENTS.md §5「前置信号门控三模式」描述过时
     （v0.90.2 已删死接口）、`backtest/eval_panel` 为无引用孤儿模块。
 
 ## [0.204.2] - 2026-10-06
@@ -6050,7 +6056,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
     707 条 / 13,802 分区，以第二份评审 §3.1 为准）；剖面报告 R3-13 证据边界收回；
     冻结文档 §7/§3 补注 + §8 D-13 增补 + §9 评审整改登记；protocols.md PanelFrame
     manifest_version 注释勘误（F7 登记即生效：追认依据 = R3-10 评审意见本身 + 版本/指纹
-    概念分离裁决，2026-10-06 用户确认）；CLAUDE.md / AGENTS.md / README.md
+    概念分离裁决，2026-10-06 用户确认）；AGENTS.md / AGENTS.md / README.md
     导航同步 P1 架构。
 
 ## [0.204.0] - 2026-10-06
@@ -6320,7 +6326,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
     A3 建仓折扣回补 + C 族域扩展 + R-004 政策层在线复核 + R-005 个股退出 + 可用性标记；
     全部 `alpha_budget=null`（不消耗未来预算，schema §8）、10 条 conclusion 均 `retrospective=true`；候选池分母
     可重建者已重建（8/4/6/5/4/1/2/1/1/4）。回填顺带发现历史欠账：**R-005 节从未落盘
-    风险登记册**（实质内容在 CLAUDE.md 契约条目），已在条目 notes 注明。
+    风险登记册**（实质内容在 AGENTS.md 契约条目），已在条目 notes 注明。
   - **入场点敏感度报告**：正式入口 `scripts/v2_p5a2/run_entry_sensitivity.py` + 报告
     `docs/reports/p5a2_entry_sensitivity_20261002.md` + JSON 产物——1,462 个起点
     （≥252 日窗口）：CAGR 中位 B1 21.25% / B0 19.51%，IQR 宽 4.58/5.15pp，最差起点年化
@@ -6341,7 +6347,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
   不取全距；方案 §3.3 立项门同步）+ 台账 schema F3（占位 prereg 字段豁免 / 证据源形态 /
   DataStore 技术债登记）+ R-005 补录风险登记册 + README 补 P5a-2 通路；**C 类** = RNG 分节
   逐位一致登记（脚本 docstring）+ `--out-name` 后缀 strip + docstring 口径修正 +
-  CLAUDE.md 头部版本补齐 + 测试名实相符改造（`_build_parser` 抽取）。
+  AGENTS.md 头部版本补齐 + 测试名实相符改造（`_build_parser` 抽取）。
   **第二轮**（`docs/review/v2_p5a2/v2_architecture_f9_review2_20261002.md`，F9R②-01~10）：
   §3.5 口径句补 min_days=252 执行细化（实测 1,462 起点）+ §3.3 立项门补判定素材与
   「不立项分支无需补立预登记」程序注记 + 术语库两词条同步（入场点敏感度 / 爬坡建仓）+
@@ -6367,7 +6373,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
   - 台账 conclusion `H-P1.5-adjudication-conclusion-20261001`（verdict=terminated，
     含重开条件两条：回撤型功效标定频率语义可检出 / 消除链式依赖的新形态）。
   - 方案 F8（正文登记五处：§4.3 迁移清单行 / §5 迁移目标 / §9.1 λ 条款 / §8-P1.5 行 /
-    §8.1-M1 行）；CLAUDE.md 契约区同步。
+    §8.1-M1 行）；AGENTS.md 契约区同步。
   - **F8 两轮评审收口**（`docs/review/v2_p15/v2_architecture_f8_review_20261002.md` F8R-01~11 +
     `docs/review/v2_p15/v2_p15_f8_draft_review_20261002.md` F8R-A1~C8，逐项甄别后接受）：
     **A 类** = 裁决报告补 §8 附录「+6.0pp 显式分解归因」（baseline_freeze §5 的 P0 预登记义务，
@@ -6414,7 +6420,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
     分节/命名输出 → P5a-2；末节附第二轮独立复核 F7R-01~06 处理记录）。
   - F7R-05 残留旧标尺文本：`README.md` / `.github/copilot-instructions.md` 本次补注记
     （指向 v2 §3.5 定稿）；`scripts/` 三处输出文本属代码，随后续小版本随附注记（决策记录 §6.6）。
-  - 术语库同步（噪声带 / MDE / MDE 层级表 / 功效标定**四条**）；CLAUDE.md v2 契约区与
+  - 术语库同步（噪声带 / MDE / MDE 层级表 / 功效标定**四条**）；AGENTS.md v2 契约区与
     v0.120.0 噪声带条目同步注记；`docs/contracts/README.md` 目录表登记 F7 草案。
 
 ## [0.203.2] - 2026-10-01
@@ -6435,7 +6441,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
     （v1.12 修订仅存单份本地文件）随之消除。
   - 工作稿历史版本备份至 `docs/plans/v2/backup/`（`v2_architecture_plan_v1_12_backup.md` /
     `v2_protocols_v0_7_backup.md`）；`docs/plans/v2/` 仅存 backup。
-  - 同步：CLAUDE.md §5 v2 契约区（F6 + 单文件制登记）与文档归档规范（plans/v2 职责描述）、
+  - 同步：AGENTS.md §5 v2 契约区（F6 + 单文件制登记）与文档归档规范（plans/v2 职责描述）、
     `docs/contracts/README.md` 目录表；术语库 R-09 修订确认已同步（无欠账）；
     review 文档（append-only）按契约不回改。
   - **方案文件更名**（同日，单文件制收尾）：`v2_architecture_plan_frozen.md` → `v2_architecture_plan.md`
@@ -6491,7 +6497,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
     尺子面板补 `rank <= topk` 过滤与必需列存在性校验（对齐生产）。
   - **CO-09/CO-10 测试与文档**：runs_loader 新增 17 项硬校验测试（原零测试）；
     转换器报告内容/λ join/arms/baseline_ref/FIFO 违规等 7 项断言；尺子重写为 15 项
-    （含点估计口径锁定与两臂校验）；CLAUDE.md §3.1 补 `src/lazybull/v2` 目录职责、
+    （含点估计口径锁定与两臂校验）；AGENTS.md §3.1 补 `src/lazybull/v2` 目录职责、
     v2 契约区条目登记 P5a-1 交付物、技术栈表依赖勘误（PyArrow ^25→^21、
     black ^22.10→^24.0，与 pyproject.toml 对齐）；README 补 A3 验收脚本使用说明。
   - **复核轻微项（review §4）**：`_pair_panels` 改**按键**判对齐（键不一致才报错；
@@ -6649,7 +6655,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
   contracts README 索引滞后）+ 18 项建议补充；附审阅方法与验证证据（代码抽查 11 锚点 / 产物表头实测）。
 - **检视意见文档规范（新契约条目）**：所有检视 / 评审意见类文档（对方案、契约、代码、实验结果的审阅
   记录）统一归入 `docs/review/`（命名建议 `<主题>_<YYYYMMDD>.md`；append-only，禁止散落仓库根或业务目录）；
-  `CLAUDE.md`（§5 契约区 + §3.3 目录表）与 `.github/copilot-instructions.md`（§1.5）同步登记。
+  `AGENTS.md`（§5 契约区 + §3.3 目录表）与 `.github/copilot-instructions.md`（§1.5）同步登记。
 
 ## [0.200.2] - 2026-10-01
 
@@ -6702,7 +6708,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
     四行（R2.4 指出的在用未列组件）；「在用但未列入清单 = 遗漏」规则生效。
   - **协议 §11 打钩完成**：协议↔旧引擎语义对照表 22/22 ✅（依据 = R1 侦察硬事实 +
     2026-10-01 代码抽查 16 个关键符号逐一定位）；协议升 v0.5 / 冻结版 F3，方案升 v1.9 / 冻结版 F3。
-  - **「准入判据反转」写入 CLAUDE.md**（独立存活三件套 + 候选池分母 / α 预算多重比较控制）。
+  - **「准入判据反转」写入 AGENTS.md**（独立存活三件套 + 候选池分母 / α 预算多重比较控制）。
   - 测试：`tests/test_check_complexity.py`（9 项）+ `tests/test_glossary_refs.py`（5 项）。
 
 ## [0.200.0] - 2026-09-30
@@ -7018,7 +7024,7 @@ flake8 exit 0 / 复杂度 hook 新增 0 条硬超限 / 生产目录递归快照�
     **回撤改善不可外推**（−20.25%→−18.62% 由 split6 单折驱动）⇒ **转正 ≠ 收益承诺**；
   - 命名与旧 `e2online`（无回补）区分（label `0101_e2online_r`）；注释保留 `e2online`（无回补）
     与 `neutral`（基线）对照臂；命令行覆盖臂清单时会整体替换 ⇒ 保回补需同时 `-ExposureReplenish`（注释已提醒）；
-  - README 暴露政策小节与 CLAUDE.md 契约同步（默认覆盖起点改述为 20181126；R-006 的跳过方式改述为显式参数）。
+  - README 暴露政策小节与 AGENTS.md 契约同步（默认覆盖起点改述为 20181126；R-006 的跳过方式改述为显式参数）。
 
 ### Verification
 
@@ -7810,7 +7816,7 @@ Phase 1 硬约束（写入 `docs/data/repurchase_pit_audit.md` §7）：单页 2
 
 ### 项目共识（新增契约）
 
-- **TuShare 分页读取契约**（写入 `CLAUDE.md` / `.github/copilot-instructions.md`）：
+- **TuShare 分页读取契约**（写入 `AGENTS.md` / `.github/copilot-instructions.md`）：
   接口普遍有**单次请求行数上限**且**超限不报错**（默认只回最新 N 行）⇒ 凡新增/改造 TuShare 拉取必须
   ① 翻页读到返回空（触顶页继续翻，`_query_with_pagination` + `max_pages` 兜底告警）；
   ② 分页后**全字段去重**（跨页重复实测 ≈1.8%）；③ 用「分页合计 == 按更小日期窗口独立拉取合计」作完整性断言；
@@ -8178,7 +8184,7 @@ gain 份额合计 ≈0.78%（`has_fund_holding` **0 次分裂**、`has_cons_cove
 
 ### Docs
 
-- `CLAUDE.md`（脚本目录新增批量入口）、`README.md`（用法改为按 batch 打分）、`docs/plans/terminal_loss/terminal_loss_policy_layer_plan.md` §5.4 同步。
+- `AGENTS.md`（脚本目录新增批量入口）、`README.md`（用法改为按 batch 打分）、`docs/plans/terminal_loss/terminal_loss_policy_layer_plan.md` §5.4 同步。
 
 ### 记录（P2-1 首轮真实持仓实测，2026-09-14）
 
@@ -8222,7 +8228,7 @@ gain 份额合计 ≈0.78%（`has_fund_holding` **0 次分裂**、`has_cons_cove
 
 ### Docs
 
-- `CLAUDE.md`：§3.3 目录索引新增 `logs/`（`temp/` 语义收窄为临时脚本/中间产物）、§7.7 增补临时 log
+- `AGENTS.md`：§3.3 目录索引新增 `logs/`（`temp/` 语义收窄为临时脚本/中间产物）、§7.7 增补临时 log
   规范（含命名建议 `logs/<用途>_<日期>.log` 与设备端例外）、§10.3 禁忌补充。
 - `.github/copilot-instructions.md` §1.4 同步登记同一规范。
 - `README.md`：项目结构树补充 `logs/`、`temp/` 条目，开发规范补充临时文件/日志约定。
@@ -8248,7 +8254,7 @@ gain 份额合计 ≈0.78%（`has_fund_holding` **0 次分裂**、`has_cons_cove
 
 ### Docs
 
-- `CLAUDE.md`：新增「政策旁路契约（terminal_loss P2-1）」并补 `common/sidecar_schema.py`、`scripts/analyze_policy_sidecar.py` 到目录职责。
+- `AGENTS.md`：新增「政策旁路契约（terminal_loss P2-1）」并补 `common/sidecar_schema.py`、`scripts/analyze_policy_sidecar.py` 到目录职责。
 - `README.md`：补充持仓快照导出说明与 `analyze_policy_sidecar.py` 用法。
 - `docs/plans/terminal_loss/terminal_loss_policy_layer_plan.md`：追加 P2-1 字段级设计与实施状态；`docs/terminal_loss_risk_register.md`：R-001 缓解措施标注 P2-1 已落地。
 
@@ -8275,7 +8281,7 @@ gain 份额合计 ≈0.78%（`has_fund_holding` **0 次分裂**、`has_cons_cove
 
 ### Docs
 
-- **项目共识：临时文件统一放 `temp/`**（2026-09-14）——`.gitignore` 整体忽略 `temp/*` 并保留 `temp/.gitkeep`，同时加入 `_tmp_*` 兜底规则；规则写入 `CLAUDE.md` §7.7 与 `.github/copilot-instructions.md` §1.4（含「收尾必须主动删除」「结论必须落正式文档」）。
+- **项目共识：临时文件统一放 `temp/`**（2026-09-14）——`.gitignore` 整体忽略 `temp/*` 并保留 `temp/.gitkeep`，同时加入 `_tmp_*` 兜底规则；规则写入 `AGENTS.md` §7.7 与 `.github/copilot-instructions.md` §1.4（含「收尾必须主动删除」「结论必须落正式文档」）。
 - **新增 `docs/terminal_loss_risk_register.md`（风险登记）**：登记 **R-001「2024H1 折研究门禁边际不达标」为 accepted**——填入三判据区间事实（daynorm bd10/20 缺 0.0006/0.0058、dayauc 缺 0.0063/0.0142，raw 全过）、根因（202401 崩盘月事件率 52.8% + 折内 regime 反差 + σ 归一化失效）、已排除的四条修复路径、影响量化（缺口小于流程扰动带 5–100 倍）、缓解措施（政策层双条件门控/regime 感知/事件复核）与复审条件；策略层面结论写明“该折最弱区正是策略持仓域 → 缓解必须落在政策层”。
 - **新增 `docs/plans/terminal_loss/terminal_loss_policy_layer_plan.md`（第二阶段政策层设计草案）**：定义目标与四维预登记判据（风险改善/收益代价/交易成本/稳健性）、双条件门控（当日截面百分位 + 绝对概率）、regime 分段阈值校准（C/V 段，禁按 OOS 回调）、与现有卖出/分批调仓链路复用点、P2-1～P2-5 交付路径与门禁、明确不做的事（不再为 2024H1 做特征/配置搜索、不重启用已否定变体、不改研究门禁协议）。
 
@@ -8496,7 +8502,7 @@ gain 份额合计 ≈0.78%（`has_fund_holding` **0 次分裂**、`has_cons_cove
   - **修复**：新增单一来源常量 `data/loader_announcement.py::ANNOUNCEMENT_PIT_LOOKBACK_START = "20100101"`，质押一律从该起点加载、上界仍传 `end_date`（不泄露未来分区）；两处调用点（离线 pipeline、纸面 ensure）同步。
   - **验证**：宽窗口下 20240802 的 `pledge_ratio`（3606/3606）、`pledge_freshness_days`（3606/3606）、`pledge_ratio_prev`（3483/3483）与生产分区**逐值完全一致**（容差 1e-9）。
   - **边界登记**：`share_float`（年分区、按公告日 PIT 选取"最近未解禁"）**不在**本次修复范围——改成全量历史会改变 `days_to_unlock`/`unlock_ratio` 取值（实测非空行 873→713），属"PIT 选取窗口语义"的独立决策，需单独评估后再动。
-- **局部重建 cs_train 与批量构建不等价（操作结论，同步写入 CLAUDE 契约）**：20240722–20240802 的局部重建除质押外还移走了 `macd_*`、`turnover_percentile`、`vol_regime_percentile`、`mkt_ma250_ratio`、`days_to_unlock` 等多列数值——这些因子依赖**加载窗口长度**（252 日百分位、EMA 预热、市场 MA250），而生产分区来自更宽的批量构建窗口。故：**不要用局部重建覆盖生产 cs_train**；确需局部重建时必须先冻结并登记窗口口径。（本次重建产物已用备份回滚。）
+- **局部重建 cs_train 与批量构建不等价（操作结论，同步写入 AGENTS.md 契约）**：20240722–20240802 的局部重建除质押外还移走了 `macd_*`、`turnover_percentile`、`vol_regime_percentile`、`mkt_ma250_ratio`、`days_to_unlock` 等多列数值——这些因子依赖**加载窗口长度**（252 日百分位、EMA 预热、市场 MA250），而生产分区来自更宽的批量构建窗口。故：**不要用局部重建覆盖生产 cs_train**；确需局部重建时必须先冻结并登记窗口口径。（本次重建产物已用备份回滚。）
 
 ### Tests
 
@@ -8625,7 +8631,7 @@ gain 份额合计 ≈0.78%（`has_fund_holding` **0 次分裂**、`has_cons_cove
 ### Changed
 
 - **选股模型目录迁移至 `data/models/stock_selection/`**：与 `models/risk`、`models/terminal_loss` 平级对称，`data/models` 根目录不再平铺模型文件。切换 12 处调用点：`MLSignal` / `signal_factory` / `paper reporting` 默认目录、`backtest_runtime` 与 `walk_forward runner` 的 registry 及持久化信号、`train_ml_model.py` registry 与日志路径、`deploy_training / split_training` 的 `ml_train_runs.csv` 默认路径与 CLI 帮助文本、`analyze_factor_stability / analyze_factor_importance` 的 models_dir。`get_models_root` 保留 models 根目录语义（`factor_exclude_list.json` 生产因子裁剪清单固定根目录，因子裁剪契约不变）。`ml_train_runs.csv` 随选股模型目录迁移，并顺带修复未传 `--data-root` 时日志写入字面量 `None/models/` 目录的缺陷（三处调用点同 pattern）。历史 4038 套模型文件、`model_registry.json`、`latest_model_version.txt`、`ml_train_runs.csv` 已物理迁移至子目录（同卷 rename，版本号连续，paper 配置 `model_version` 引用不受影响；`model_bak/`、`model_reg_bak/` 保留原处）。`data/models/terminal_loss/` 下首轮 flat 五件套与后续版本化 v\* 产物共存，未做清理。
-- **文档路径同步**：CLAUDE.md（目录职责、数据流、新增"模型目录契约"）、README.md、`docs/guide/ml_usage_guide.md`、`docs/guide/{walk_forward,rank_weight,ml_label_horizon}_guide.md` 中模型目录示例路径更新。
+- **文档路径同步**：AGENTS.md（目录职责、数据流、新增"模型目录契约"）、README.md、`docs/guide/ml_usage_guide.md`、`docs/guide/{walk_forward,rank_weight,ml_label_horizon}_guide.md` 中模型目录示例路径更新。
 
 ### Tests
 
@@ -8920,7 +8926,7 @@ gain 份额合计 ≈0.78%（`has_fund_holding` **0 次分裂**、`has_cons_cove
 
 ### Docs
 
-- **README 与 CHANGELOG 分工**：移除 README.md 中积累的全部版本 changelog 内容，README 仅保留项目介绍、功能特性、快速开始、使用指南等文档内容；所有版本变更统一记录在 CHANGELOG.md。项目共识（.github/copilot-instructions.md、CLAUDE.md）已同步约定：README 不包含 changelog，禁止再向 README 追加版本变更记录。
+- **README 与 CHANGELOG 分工**：移除 README.md 中积累的全部版本 changelog 内容，README 仅保留项目介绍、功能特性、快速开始、使用指南等文档内容；所有版本变更统一记录在 CHANGELOG.md。项目共识（.github/copilot-instructions.md、AGENTS.md）已同步约定：README 不包含 changelog，禁止再向 README 追加版本变更记录。
 
 ## [0.96.1] - 2026-08-27
 

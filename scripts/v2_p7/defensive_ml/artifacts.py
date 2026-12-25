@@ -4,7 +4,7 @@
 复用 `scripts.v2_p7.common` 的写域守卫（该守卫硬拒 `data/raw|clean|features|models|paper|runs|ledger`）。
 测试可显式传入隔离根（`roots` / `artifact_base`），默认根之外的写入一律被拒。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

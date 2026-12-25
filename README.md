@@ -1671,7 +1671,7 @@ build_exclusion_ledger(pit, daily_df)           # 未命中行台账（reason/fi
 ```
 
 注意：该数据层为新增能力，**不写回 cs_train/cs_infer**，默认不改变既有生产行为；
-接入需新 prereg（判据按 `CLAUDE.md` §5「数据完备性判据契约」的三件套写）。
+接入需新 prereg（判据按 `AGENTS.md` §5「数据完备性判据契约」的三件套写）。
 
 ### force 参数说明
 
@@ -2246,7 +2246,7 @@ python scripts/v2_p6/run_t1_acceptance.py --validation-id <new_id> --json
 ```
 
 实现位置：`src/lazybull/v2/reporting/{status,snapshot,authority,cockpit,instructions,
-config_view,quality,sources,bundle,manifest,readonly_audit}.py`；契约见 `CLAUDE.md` §5
+config_view,quality,sources,bundle,manifest,readonly_audit}.py`；契约见 `AGENTS.md` §5
 「P6 报告系统 T1 契约」。
 
 直接调用写审计器时，前快照须由 `snapshot_tree` 获取并保留其 `FileTree.dirs` 目录证据；
@@ -2294,7 +2294,7 @@ python scripts/v2_p6/run_t2_acceptance.py --validation-id <new_id>
 
 实现位置：`src/lazybull/v2/reporting/{render,dashboard_view,dashboard_sections,view_primitives,
 svg,text_safety,html_check,security,evidence,publish,generate}.py` +
-`templates/dashboard.html.j2`；契约见 `CLAUDE.md` §5「P6 报告系统 T2 契约」。
+`templates/dashboard.html.j2`；契约见 `AGENTS.md` §5「P6 报告系统 T2 契约」。
 
 ### P6 报告系统 T3 生成入口（实验报告 + 五份完整 CSV，只读离线）
 
@@ -2346,7 +2346,7 @@ python scripts/v2_p6/run_t3_acceptance.py --validation-id <new_id>
 
 实现位置：`src/lazybull/v2/reporting/{experiment_sources,experiment_metrics,experiment_stability,
 experiment_csv,experiment_projection,experiment_view}.py` + `templates/experiment.html.j2`；
-契约见 `CLAUDE.md` §5「P6 报告系统 T3 契约」。
+契约见 `AGENTS.md` §5「P6 报告系统 T3 契约」。
 
 ### P6 报告系统 T4 生成入口（趋势库 + 完整 run 索引，只读离线）
 
@@ -2417,7 +2417,7 @@ python scripts/v2_p6/run_t4_acceptance.py --validation-id <new_id>
 
 实现位置：`src/lazybull/v2/reporting/{csv_core,trend_contract,trend_csv,trend_metrics,
 trend_observe,trend_sources,trend_projection,trend_svg,trend_view,trend_portability}.py` +
-`templates/trend.html.j2`；契约见 `CLAUDE.md` §5「P6 报告系统 T4 契约」。
+`templates/trend.html.j2`；契约见 `AGENTS.md` §5「P6 报告系统 T4 契约」。
 
 ### P6 报告系统 T5 验收入口（联验 / 真实 golden / 真实 smoke / 双平台）
 
@@ -2463,7 +2463,7 @@ python scripts/v2_p6/run_t5_acceptance.py --validation-id <new_id>
 P6 全部里程碑（M0.5~M5）的总收口报告见 `docs/reports/p6_closure_20261108.md`（证据索引、评审轨迹、
 残余项移交）；T5 细节见下方。
 
-契约见 `CLAUDE.md` §5「P6 报告系统 T5 契约」；证据与限制见
+契约见 `AGENTS.md` §5「P6 报告系统 T5 契约」；证据与限制见
 `docs/reports/p6_t5_closure_20261107.md`。未达成/未测项按 L1~L10 编号登记（载荷
 `known_limitations`、计划 §24.4、闭合报告 §5 同编号）：L1 Linux 端到端（**2026-11-08 用户裁决豁免**）、
 L2 层 2 包内重建（仅 dashboard 面实测；**同日豁免为诊断项，复算判据取层 3**）、

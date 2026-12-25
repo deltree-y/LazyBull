@@ -8,7 +8,7 @@
 
 接口未承诺 `offset`：本模块**不使用 offset 翻页**，只做时间窗口二分的穷尽游标。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

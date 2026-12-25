@@ -654,7 +654,7 @@ def test_t5_acceptance_documentation_shape(monkeypatch: pytest.MonkeyPatch) -> N
         "changelog_has_version",
         "plan_has_t5_record",
         "readme_mentions_p6",
-        "claude_has_p6_contract",
+        "agents_has_p6_contract",
         "closure_report_present",
         "plan_and_closure_name_this_run",
     ]
@@ -681,7 +681,7 @@ def test_t5_acceptance_documentation_requires_run_id_in_docs(
     (tmp_path / "docs" / "reports").mkdir(parents=True)
     (tmp_path / "CHANGELOG.md").write_text(f"## [{version}]\n", encoding="utf-8")
     (tmp_path / "README.md").write_text("P6 使用文档\n", encoding="utf-8")
-    (tmp_path / "CLAUDE.md").write_text("P6 报告系统 T5 契约\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text("P6 报告系统 T5 契约\n", encoding="utf-8")
     (tmp_path / driver.PLAN_DOC).write_text("## 24. T5 记录：run_abc\n", encoding="utf-8")
     (tmp_path / driver.CLOSURE_DOC).write_text("最终证据：run_abc\n", encoding="utf-8")
     monkeypatch.setattr(driver, "ROOT", tmp_path)

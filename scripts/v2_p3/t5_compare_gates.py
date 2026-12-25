@@ -202,7 +202,7 @@ def compare_excluded_days(
     label_a: str = "臂①",
     label_b: str = "臂②",
 ) -> Dict[str, object]:
-    """闭市排除日臂间子门（CLAUDE §5 验收契约的机器证据）。
+    """闭市排除日臂间子门（AGENTS.md §5 验收契约的机器证据）。
 
     逐折读取两侧 ``fingerprint.json`` 的 ``excluded_days`` 与
     ``excluded_day_reasons``；集合不等/某侧缺文件/字段非法 ⇒ FAIL 并点名折号；

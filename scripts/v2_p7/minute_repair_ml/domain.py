@@ -8,7 +8,7 @@ PIT 一级行业已知。
 涨跌停只在旁路登记。金融身份未知（无一级代码或名称不可核）判 `industry_classification_unknown`，
 不得当作非金融并入 UNKNOWN 桶。
 
-复杂度豁免：阶段专用研究工具，不入生产链路（CLAUDE §7.5）。
+复杂度豁免：阶段专用研究工具，不入生产链路（AGENTS.md §7.8）。
 """
 
 from __future__ import annotations

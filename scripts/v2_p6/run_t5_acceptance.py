@@ -21,13 +21,13 @@
 8. ``dual_platform``：Windows 侧 canonical 哈希 + Linux 侧探测/执行结论（不可用时显式
    ``not_achieved`` 并给出可执行准备包，**不得**用“跳过”代替）；
 9. ``historical``：由 smoke 前后整树快照证明既有文件零改写/零删除、新增仅在允许集合；
-10. ``documentation``：版本号与文档同步（CHANGELOG/README/CLAUDE/计划/闭环报告）。
+10. ``documentation``：版本号与文档同步（CHANGELOG/README/AGENTS.md/计划/闭环报告）。
 
 写域（设计 §2.5）：只写 ``temp/p6_t5_acceptance_<id>/**`` 与本次 validation 目录及其
 兄弟 ``_open_*``/``_golden``/``_audit_*`` 目录；不写任何生产数据根。
 """
 
-# 复杂度豁免：阶段专用验收驱动（scripts/v2_p6，明确验收专用、不入生产链路，见 CLAUDE.md §7.8）。
+# 复杂度豁免：阶段专用验收驱动（scripts/v2_p6，明确验收专用、不入生产链路，见 AGENTS.md §7.8）。
 # 拆分计划：本文件只保留“编排 + 判定 + 证据装配”；`pytest`/`complexity`(前序驱动)、语料
 # (build_t2/t3/t4_corpus)、写域审计(readonly_audit/publish) 均已外置。若继续增长，下一步把
 # “真实 smoke”（smoke_p4/runs/p5b 及其期望常量）拆到 `scripts/v2_p6/t5_real_smoke.py`。
@@ -141,7 +141,7 @@ REAL_BUNDLE_ROOT = Path("data/paper_shadow/p5b_testbed")
 #: 真实 P5b smoke 的 campaign（**钉死**，与 golden 冻结件同一 campaign；新增 campaign 不得静默漂移目标）
 REAL_BUNDLE_CAMPAIGN = "p5b_t5_drawdown_20261104c"
 REAL_GOLDEN_FREEZE = Path("docs/contracts/p6_t5_real_golden_freeze_20261107.json")
-#: 用户裁决的完成判据豁免（机器可读；与 CLAUDE.md §5-T5 ⑭、计划 §24.7 同文）
+#: 用户裁决的完成判据豁免（机器可读；与 AGENTS.md §5-T5 ⑭、计划 §24.7 同文）
 USER_WAIVERS: tuple[dict[str, str], ...] = (
     {
         "id": "L1",
@@ -242,7 +242,7 @@ CLOSURE_DOC = "docs/reports/p6_t5_closure_20261107.md"
 DOC_FILES: tuple[str, ...] = (
     "CHANGELOG.md",
     "README.md",
-    "CLAUDE.md",
+    "AGENTS.md",
     PLAN_DOC,
     CLOSURE_DOC,
 )
@@ -2367,7 +2367,7 @@ def historical(smokes: Mapping[str, Any], prefixes: Mapping[str, Sequence[str]])
 
 
 def documentation(validation_id: str = "") -> dict[str, Any]:
-    """版本号与文档同步检查（CHANGELOG/README/CLAUDE/计划/闭环报告 + 证据轮次一致）。"""
+    """版本号与文档同步检查（CHANGELOG/README/AGENTS.md/计划/闭环报告 + 证据轮次一致）。"""
     version = generate._project_version()
     files: dict[str, Any] = {}
     for relative in DOC_FILES:
@@ -2386,7 +2386,7 @@ def documentation(validation_id: str = "") -> dict[str, Any]:
     changelog = _read("CHANGELOG.md")
     plan = _read(PLAN_DOC)
     readme = _read("README.md")
-    claude = _read("CLAUDE.md")
+    agents = _read("AGENTS.md")
     checks = [
         _check(
             "files_present",
@@ -2405,7 +2405,7 @@ def documentation(validation_id: str = "") -> dict[str, Any]:
             "计划含 §24 T5 执行记录",
         ),
         _check("readme_mentions_p6", "P6" in readme, "README 含 P6 使用文档"),
-        _check("claude_has_p6_contract", "P6" in claude and "T5" in claude, "CLAUDE 含 P6/T5 契约"),
+        _check("agents_has_p6_contract", "P6" in agents and "T5" in agents, "AGENTS.md 含 P6/T5 契约"),
         _check(
             "closure_report_present",
             (ROOT / CLOSURE_DOC).is_file(),

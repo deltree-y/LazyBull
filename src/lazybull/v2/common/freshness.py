@@ -7,7 +7,7 @@
 推理侧（MLSignal / OOS 评估）必须按模型训练参数复现同一衰减，
 否则出现 train/serve skew：模型在压缩分布上学习，推理却用未衰减原值。
 
-事件衰减契约（CLAUDE.md §5）：新增衰减逻辑只允许落在公共模块——本模块即
+事件衰减契约（AGENTS.md §5）：新增衰减逻辑只允许落在公共模块——本模块即
 `state_keep_event_decay` 策略训练/推理同一实现的唯一落点（原
 `ml/train_core/freshness.py` + `ml/train_core/constants.py:224-275` 共享子集上移；
 旧模块改为 re-export 保持旧导入路径）。

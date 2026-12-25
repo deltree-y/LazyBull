@@ -236,7 +236,7 @@ def get_paper_remote() -> Optional[str]:
 
 
 def get_logs_dir() -> str:
-    """获取临时日志目录：仓库根 logs/（项目共识，见 CLAUDE.md §7.7）。
+    """获取临时日志目录：仓库根 logs/（项目共识，见 AGENTS.md §7.7）。
 
     临时 log 文件（终端重定向输出、loguru ``log_file``、一次性诊断脚本输出等）
     统一写入该目录，禁止写在仓库根或业务目录；目录不存在时自动创建。
